@@ -267,6 +267,25 @@ export type MeResponse = {
     trainerName: string | null
     trainerCode: string | null
   } | null
+  admin: {
+    isAdmin: boolean
+    actor: { name: string; email: string } | null
+    impersonating: {
+      id: string
+      name: string
+      email: string
+      role: Role | null
+    } | null
+  }
+}
+
+export type AdminDirectoryUser = {
+  id: string
+  name: string
+  email: string
+  role: Role | null
+  onboardingCompleted: boolean
+  trainerCode: string | null
 }
 
 export type PublicTrainerProfile = {

@@ -1,3 +1,5 @@
+import { readCookie } from './cookies.ts'
+
 export const DEV_PERSONA_COOKIE = 'sb_dev_persona'
 
 export type DevPersona = {
@@ -33,16 +35,6 @@ const DEFAULT_PERSONA = 'trainer'
  */
 export function devAuthEnabled() {
   return process.env.NETLIFY_LOCAL === 'true' && process.env.CONTEXT === 'dev'
-}
-
-function readCookie(req: Request, name: string) {
-  const header = req.headers.get('cookie')
-  if (!header) return null
-  for (const part of header.split(';')) {
-    const [key, ...rest] = part.trim().split('=')
-    if (key === name) return decodeURIComponent(rest.join('='))
-  }
-  return null
 }
 
 /** Returns null when the dev session is explicitly signed out. */

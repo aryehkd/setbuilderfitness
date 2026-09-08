@@ -95,6 +95,13 @@ export function ProfilePage() {
           {isClient && me?.client?.trainerName && (
             <p className="text-sm text-muted">Trainer: {me.client.trainerName}</p>
           )}
+          {me?.admin.isAdmin && (
+            <p className="text-sm">
+              <Link to="/admin" className="text-lime">
+                Admin: view as another account
+              </Link>
+            </p>
+          )}
         </div>
       </div>
       {!isClient && draft ? (

@@ -30,6 +30,14 @@ only by the local Netlify emulator. It cannot activate on a deployed site, and t
 is stripped from production builds by `import.meta.env.DEV`. See
 [`netlify/lib/devAuth.ts`](netlify/lib/devAuth.ts).
 
+### Admin impersonation
+
+Admins can open **Admin** in the nav and switch into any registered trainer or client. API requests
+then run as that account (assignments, logs, profile edits) until impersonation is stopped.
+
+Locally, every dev persona is treated as an admin. On a deployed site, set `ADMIN_EMAILS` to a
+comma-separated list of Google account emails in the Netlify environment variables.
+
 ## Deploying
 
 ```bash

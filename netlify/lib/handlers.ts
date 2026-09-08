@@ -34,6 +34,7 @@ import {
   historyExerciseFromTemplate,
   parseVersionHistory,
 } from '../../shared/versionHistory.ts'
+import { impersonationUserIdFromRequest, isAdminEmail } from './admin.ts'
 import { devAuthEnabled, devPersonaFromRequest } from './devAuth.ts'
 import { MOVEMENT_SEEDS } from './movements.ts'
 import {
@@ -49,7 +50,7 @@ import {
 type Db = ReturnType<typeof getDatabase>
 type IdentityUser = NonNullable<Awaited<ReturnType<typeof getUser>>>
 
-type AppUser = {
+export type AppUser = {
   id: string
   email: string
   name: string
@@ -77,6 +78,8 @@ export type AppContext = {
   user: AppUser
   trainer: TrainerRow | null
   client: ClientRow | null
+  actor: { user: AppUser; isAdmin: boolean }
+  impersonating: boolean
 }
 
 export async function loadContext(
@@ -114,11 +117,29 @@ export async function loadContext(
     user = inserted[0]!
   }
 
+  const actorIsAdmin = isAdminEmail(user.email)
+  let effectiveUser = user
+  let impersonating = false
+
+  if (actorIsAdmin) {
+    const targetId = impersonationUserIdFromRequest(req, user.id)
+    if (targetId && targetId !== user.id) {
+      const targets = await db.sql<AppUser>`
+        SELECT id, email, name, role, bio, phone, location, website, timezone, accent_color, onboarding_completed_at
+        FROM users WHERE id = ${targetId}
+      `
+      if (targets[0]) {
+        effectiveUser = targets[0]
+        impersonating = true
+      }
+    }
+  }
+
   const trainers = await db.sql<TrainerRow>`
-    SELECT id, user_id, code FROM trainers WHERE user_id = ${user.id}
+    SELECT id, user_id, code FROM trainers WHERE user_id = ${effectiveUser.id}
   `
   const clients = await db.sql<ClientRow>`
-    SELECT id, user_id, trainer_id, is_self FROM clients WHERE user_id = ${user.id}
+    SELECT id, user_id, trainer_id, is_self FROM clients WHERE user_id = ${effectiveUser.id}
   `
 
   return {
@@ -126,9 +147,11 @@ export async function loadContext(
     ctx: {
       db,
       identity,
-      user,
+      user: effectiveUser,
       trainer: trainers[0] ?? null,
       client: clients[0] ?? null,
+      actor: { user, isAdmin: actorIsAdmin },
+      impersonating,
     },
   }
 }
@@ -411,12 +434,14 @@ export function mePayload(ctx: AppContext, extras?: {
   trainerAccentColor?: string | null
 }): MeResponse {
   return {
-    identity: {
-      id: ctx.identity.id,
-      email: ctx.identity.email,
-      name: ctx.identity.name,
-      pictureUrl: ctx.identity.pictureUrl,
-    },
+    identity: ctx.impersonating
+      ? { id: ctx.user.id, email: ctx.user.email, name: ctx.user.name }
+      : {
+          id: ctx.identity.id,
+          email: ctx.identity.email,
+          name: ctx.identity.name,
+          pictureUrl: ctx.identity.pictureUrl,
+        },
     user: {
       id: ctx.user.id,
       email: ctx.user.email,
@@ -443,6 +468,20 @@ export function mePayload(ctx: AppContext, extras?: {
           trainerCode: extras?.trainerCode ?? null,
         }
       : null,
+    admin: {
+      isAdmin: ctx.actor.isAdmin,
+      actor: ctx.actor.isAdmin
+        ? { name: ctx.actor.user.name, email: ctx.actor.user.email }
+        : null,
+      impersonating: ctx.impersonating
+        ? {
+            id: ctx.user.id,
+            name: ctx.user.name,
+            email: ctx.user.email,
+            role: ctx.user.role,
+          }
+        : null,
+    },
   }
 }
 

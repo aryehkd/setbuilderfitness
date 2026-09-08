@@ -71,6 +71,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }
 
   const logout = async () => {
+    if (me?.admin.isAdmin) {
+      try {
+        await api('/api/admin/impersonate', { method: 'DELETE' })
+      } catch {
+        // Continue signing out even if the impersonation cookie cannot be cleared.
+      }
+    }
     try {
       await identityLogout()
     } catch {

@@ -78,6 +78,15 @@ function MovementsIcon() {
   )
 }
 
+function AdminIcon() {
+  return (
+    <Glyph>
+      <path d="M12 3 20 7v5c0 5-3.4 8.4-8 9.5C7.4 20.4 4 17 4 12V7z" />
+      <path d="m9 12 2 2 4-4" />
+    </Glyph>
+  )
+}
+
 function ProfileIcon() {
   return (
     <Glyph>
@@ -94,6 +103,9 @@ export function AppShell() {
 
   const items: NavItem[] = [
     { to: '/', label: 'Home', icon: <HomeIcon />, end: true },
+    ...(me?.admin.isAdmin
+      ? [{ to: '/admin', label: 'Admin', icon: <AdminIcon /> }]
+      : []),
     ...(role === 'trainer'
       ? [
           { to: '/clients', label: 'Clients', icon: <ClientsIcon /> },

@@ -1,9 +1,11 @@
 import type { ReactNode } from 'react'
 import { Link, Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { AppShell } from './components/AppShell.tsx'
+import { ImpersonationBar } from './components/ImpersonationBar.tsx'
 import { DevBar } from './components/DevBar.tsx'
 import { ScrollToTop } from './components/ScrollToTop.tsx'
 import { useAuth } from './lib/auth.tsx'
+import { AdminPage } from './pages/AdminPage.tsx'
 import { ClientDetailPage } from './pages/ClientDetailPage.tsx'
 import { ClientListPage } from './pages/ClientListPage.tsx'
 import { ClientHomePage } from './pages/ClientHomePage.tsx'
@@ -28,9 +30,20 @@ function Loading() {
 
 function Guard({ children }: { children: ReactNode }) {
   const { loading, me } = useAuth()
+  const { pathname } = useLocation()
   if (loading) return <Loading />
   if (!me) return <Navigate to="/login" replace />
+  if (pathname === '/admin') {
+    if (!me.admin.isAdmin) return <Navigate to="/" replace />
+    return children
+  }
   if (!me.user.onboardingCompleted) return <Navigate to="/onboarding" replace />
+  return children
+}
+
+function AdminOnly({ children }: { children: ReactNode }) {
+  const { me } = useAuth()
+  if (!me?.admin.isAdmin) return <Navigate to="/" replace />
   return children
 }
 
@@ -83,6 +96,7 @@ export default function App() {
     <>
       <ScrollToTop />
       {import.meta.env.DEV && <DevBar />}
+      <ImpersonationBar />
       <Routes>
       <Route
         path="/login"
@@ -116,6 +130,14 @@ export default function App() {
         }
       >
         <Route path="/" element={<Home />} />
+        <Route
+          path="/admin"
+          element={
+            <AdminOnly>
+              <AdminPage />
+            </AdminOnly>
+          }
+        />
         <Route path="/profile" element={<ProfilePage />} />
         <Route
           path="/trainer"

@@ -1,6 +1,11 @@
 import type { Config } from '@netlify/functions'
 import { error } from '../lib/http.ts'
 import {
+  handleListAdminUsers,
+  handleStartImpersonation,
+  handleStopImpersonation,
+} from '../lib/admin.ts'
+import {
   handleActivity,
   handleAdHoc,
   handleAddProgramSessions,
@@ -103,6 +108,15 @@ export default async (req: Request) => {
 
     if (path === '/api/me' && req.method === 'GET') return await handleGetMe(ctx)
     if (path === '/api/me' && req.method === 'PUT') return await handleUpdateProfile(ctx, req)
+    if (path === '/api/admin/users' && req.method === 'GET') {
+      return await handleListAdminUsers(ctx)
+    }
+    if (path === '/api/admin/impersonate' && req.method === 'POST') {
+      return await handleStartImpersonation(ctx, req)
+    }
+    if (path === '/api/admin/impersonate' && req.method === 'DELETE') {
+      return await handleStopImpersonation(ctx)
+    }
     if (path === '/api/account/reset' && req.method === 'POST') {
       return await handleResetAccount(ctx, req)
     }
