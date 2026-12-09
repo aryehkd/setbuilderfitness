@@ -171,6 +171,8 @@ export const templateExercises = pgTable(
     methodTarget: numeric('method_target'),
     category: text('category').notNull().default('accessory'),
     loadPrescription: text('load_prescription'),
+    loadConfig: jsonb('load_config'),
+    loggingValueLabel: text('logging_value_label').notNull().default('weight'),
     tempoEccentric: numeric('tempo_eccentric'),
     tempoPauseBottom: numeric('tempo_pause_bottom'),
     tempoConcentric: numeric('tempo_concentric'),
@@ -213,11 +215,39 @@ export const programSessions = pgTable(
     weekIndex: integer('week_index').notNull(),
     weekday: integer('weekday').notNull(),
     prescription: jsonb('prescription').notNull(),
+    matchesTemplate: boolean('matches_template').notNull().default(true),
     versionHistory: jsonb('version_history').notNull().default([]),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index('program_sessions_program_id_idx').on(t.programId)],
+  (t) => [
+    index('program_sessions_program_id_idx').on(t.programId),
+    index('program_sessions_template_id_idx').on(t.templateId),
+  ],
+)
+
+export const programInstances = pgTable(
+  'program_instances',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    programId: uuid('program_id').references(() => programs.id, { onDelete: 'set null' }),
+    clientId: uuid('client_id')
+      .notNull()
+      .references(() => clients.id, { onDelete: 'cascade' }),
+    trainerId: uuid('trainer_id')
+      .notNull()
+      .references(() => trainers.id, { onDelete: 'cascade' }),
+    programName: text('program_name').notNull(),
+    weekCount: integer('week_count').notNull(),
+    startDate: date('start_date').notNull(),
+    matchesTemplate: boolean('matches_template').notNull().default(true),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index('program_instances_trainer_id_idx').on(t.trainerId),
+    index('program_instances_client_id_idx').on(t.clientId),
+    index('program_instances_program_id_idx').on(t.programId),
+  ],
 )
 
 export const sessions = pgTable(
@@ -233,6 +263,13 @@ export const sessions = pgTable(
     templateId: uuid('template_id').references(() => workoutTemplates.id, {
       onDelete: 'set null',
     }),
+    programInstanceId: uuid('program_instance_id').references(() => programInstances.id, {
+      onDelete: 'set null',
+    }),
+    programSessionId: uuid('program_session_id').references(() => programSessions.id, {
+      onDelete: 'set null',
+    }),
+    matchesTemplate: boolean('matches_template').notNull().default(true),
     name: text('name').notNull(),
     scheduledDate: date('scheduled_date').notNull(),
     status: text('status').notNull().default('assigned'),
@@ -245,6 +282,7 @@ export const sessions = pgTable(
   (t) => [
     index('sessions_client_date_idx').on(t.clientId, t.scheduledDate),
     index('sessions_trainer_date_idx').on(t.trainerId, t.scheduledDate),
+    index('sessions_program_instance_id_idx').on(t.programInstanceId),
   ],
 )
 
@@ -259,6 +297,7 @@ export const sessionSetLogs = pgTable(
     setIndex: integer('set_index').notNull(),
     weight: numeric('weight'),
     reps: integer('reps'),
+    rpe: numeric('rpe'),
     completed: boolean('completed').notNull().default(false),
   },
   (t) => [unique().on(t.sessionId, t.exerciseIndex, t.setIndex)],

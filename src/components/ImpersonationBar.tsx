@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
+import { Button } from './ui.tsx'
 import { api } from '../lib/api.ts'
 import { useAuth } from '../lib/auth.tsx'
 
@@ -30,14 +31,15 @@ export function ImpersonationBar() {
       <Link to="/admin" className="min-h-10 rounded-md px-2 py-0.5 hover:bg-violet-500/20">
         Switch
       </Link>
-      <button
+      <Button
         type="button"
-        onClick={() => void stop()}
+        variant="ghost"
+        className="min-h-10 rounded-md px-2 py-0.5 text-xs sm:ml-auto"
         disabled={busy}
-        className="min-h-10 rounded-md px-2 py-0.5 hover:bg-violet-500/20 disabled:opacity-50 sm:ml-auto"
+        onClick={() => stop()}
       >
         {busy ? 'Stopping…' : 'Stop impersonating'}
-      </button>
+      </Button>
     </div>
   )
 }

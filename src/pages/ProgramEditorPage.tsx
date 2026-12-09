@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { Button, Card, ConfirmLink, Field, TextInput } from '../components/ui.tsx'
+import { AssignProgramCard } from '../components/AssignProgramCard.tsx'
 import { SearchSelect } from '../components/SearchSelect.tsx'
 import { ShareWithTrainer } from '../components/ShareWithTrainer.tsx'
 import { api } from '../lib/api.ts'
@@ -163,6 +164,7 @@ export function ProgramEditorPage() {
       await load()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not add workout')
+      throw err
     } finally {
       setSaving(false)
     }
@@ -295,7 +297,7 @@ export function ProgramEditorPage() {
               disabled={
                 saving || (!templateId && !programSessionId) || repeatDays.length === 0
               }
-              onClick={() => void addWorkout()}
+              onClick={() => addWorkout()}
             >
               {saving ? 'Adding…' : 'Add to program'}
             </Button>
@@ -341,7 +343,7 @@ export function ProgramEditorPage() {
                         <ConfirmLink
                           className="text-[10px] text-red-300"
                           confirmLabel="Confirm"
-                          onConfirm={() => void removeSession(item.id)}
+                          onConfirm={() => removeSession(item.id)}
                         >
                           Remove
                         </ConfirmLink>
@@ -361,6 +363,11 @@ export function ProgramEditorPage() {
           ))}
         </div>
       </div>
+
+      <AssignProgramCard
+        programId={program.id}
+        hasWorkouts={(program.sessions ?? []).length > 0}
+      />
     </div>
   )
 }

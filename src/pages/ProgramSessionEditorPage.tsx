@@ -13,7 +13,7 @@ import {
 } from '../components/MovementHistoryContext.tsx'
 import { ModeToggle } from '../components/WorkoutEditorControls.tsx'
 import { useMovementHistoryContext } from '../hooks/useMovementHistoryContext.ts'
-import { Button, Card, TextInput } from '../components/ui.tsx'
+import { Button, Card, SyncStatusBadge, TextInput } from '../components/ui.tsx'
 import { api } from '../lib/api.ts'
 import type {
   Movement,
@@ -125,7 +125,7 @@ export function ProgramSessionEditorPage() {
   if (!session || !draft) return <p className="p-6 text-muted">Loading program workout…</p>
 
   const saveButton = (
-    <Button disabled={saving || !draft.name.trim()} onClick={() => void save()}>
+    <Button disabled={saving || !draft.name.trim()} onClick={() => save()}>
       {saving ? 'Saving…' : 'Save changes'}
     </Button>
   )
@@ -139,10 +139,15 @@ export function ProgramSessionEditorPage() {
         >
           Back to program
         </Link>
-        <p className="text-sm text-muted">
-          Week {session.weekIndex + 1} · {WEEKDAYS[session.weekday]} · changes stay in this program
-          only
-        </p>
+        <div className="flex flex-wrap items-center gap-2">
+          <p className="text-sm text-muted">
+            Week {session.weekIndex + 1} · {WEEKDAYS[session.weekday]} · changes cascade to
+            untouched assigned workouts
+          </p>
+          {session.templateId ? (
+            <SyncStatusBadge matchesTemplate={session.matchesTemplate} />
+          ) : null}
+        </div>
       </div>
       <div className="sticky top-0 z-20 -mx-4 flex flex-col gap-3 border-b border-line bg-ink/95 px-4 py-3 backdrop-blur sm:-mx-6 sm:flex-row sm:items-center sm:px-6">
         {view === 'preview' ? (
@@ -215,6 +220,7 @@ export function ProgramSessionEditorPage() {
             movementHistoryLoading={movementHistory.loading}
             movementHistoryError={movementHistory.error}
             showName={false}
+            movementRename="update-or-add"
             onChange={editDraft}
           />
         </>

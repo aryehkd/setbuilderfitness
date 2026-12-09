@@ -61,7 +61,7 @@ export function WorkoutListPage() {
           value={query}
           onChange={(event) => setQuery(event.target.value)}
         />
-        <Button className="w-full sm:w-auto" onClick={() => void create()}>
+        <Button className="w-full sm:w-auto" onClick={() => create()}>
           Create workout
         </Button>
       </div>
@@ -95,7 +95,7 @@ export function WorkoutListPage() {
                 type="button"
                 className="min-h-11 shrink-0 text-xs text-muted hover:text-white disabled:opacity-50 sm:min-h-0"
                 disabled={copyingId === t.id}
-                onClick={() => void copy(t.id)}
+                onClick={() => copy(t.id)}
               >
                 Copy
               </button>

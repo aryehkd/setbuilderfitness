@@ -49,6 +49,7 @@ export function SharedProgramPreviewPage() {
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not add to library')
       setBusy(false)
+      throw err
     }
   }
 
@@ -61,6 +62,7 @@ export function SharedProgramPreviewPage() {
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not dismiss')
       setBusy(false)
+      throw err
     }
   }
 
@@ -89,10 +91,10 @@ export function SharedProgramPreviewPage() {
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <Button disabled={busy} onClick={() => void addToLibrary()}>
+          <Button disabled={busy} onClick={() => addToLibrary()}>
             {busy ? 'Adding…' : 'Add to my library'}
           </Button>
-          <Button variant="ghost" disabled={busy} onClick={() => void dismiss()}>
+          <Button variant="ghost" disabled={busy} onClick={() => dismiss()}>
             Dismiss
           </Button>
         </div>

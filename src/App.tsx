@@ -19,6 +19,7 @@ import { TrainerHomePage } from './pages/TrainerHomePage.tsx'
 import { WorkoutListPage } from './pages/WorkoutListPage.tsx'
 import { ProgramListPage } from './pages/ProgramListPage.tsx'
 import { ProgramEditorPage } from './pages/ProgramEditorPage.tsx'
+import { ProgramInstancePage } from './pages/ProgramInstancePage.tsx'
 import { ProgramSessionEditorPage } from './pages/ProgramSessionEditorPage.tsx'
 import { SavedMovementsPage } from './pages/SavedMovementsPage.tsx'
 import { SharedProgramPreviewPage } from './pages/SharedProgramPreviewPage.tsx'
@@ -193,6 +194,14 @@ export default function App() {
           element={
             <TrainerOnly>
               <ProgramEditorPage />
+            </TrainerOnly>
+          }
+        />
+        <Route
+          path="/program-instances/:id"
+          element={
+            <TrainerOnly>
+              <ProgramInstancePage />
             </TrainerOnly>
           }
         />

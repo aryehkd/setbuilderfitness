@@ -41,6 +41,7 @@ export function AdminPage() {
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Could not switch accounts')
       setBusyId(null)
+      throw err
     }
   }
 
@@ -78,7 +79,7 @@ export function AdminPage() {
             <Button
               className="shrink-0"
               disabled={busyId === user.id}
-              onClick={() => void impersonate(user.id)}
+              onClick={() => impersonate(user.id)}
             >
               {busyId === user.id ? 'Switching…' : 'View as'}
             </Button>

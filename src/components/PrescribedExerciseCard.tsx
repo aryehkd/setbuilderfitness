@@ -1,5 +1,7 @@
 import type { ReactNode } from 'react'
 import { Card } from './ui.tsx'
+import { formatSupersetTag, supersetColor } from './WorkoutEditorUtils.ts'
+import { formatLoadDisplay } from '../lib/oneRm.ts'
 import type { PrescribedExercise, Tempo } from '../../shared/types.ts'
 
 type SupersetItem = { supersetGroup?: string | null; supersetOrder?: number | null }
@@ -46,9 +48,15 @@ export function SupersetFrame({
   group: string
   children: ReactNode
 }) {
+  const color = supersetColor(group)
   return (
-    <section className="space-y-3 rounded-2xl border border-line p-3 sm:p-4">
-      <p className="text-xs font-medium uppercase tracking-wide text-muted">Superset {group}</p>
+    <section
+      className="space-y-3 rounded-2xl border border-line border-l-4 p-3 sm:p-4"
+      style={{ borderLeftColor: color }}
+    >
+      <p className="text-xs font-medium uppercase tracking-wide" style={{ color }}>
+        Superset {group}
+      </p>
       {children}
     </section>
   )
@@ -71,33 +79,55 @@ export function youtubeId(url: string) {
   }
 }
 
-function summary(ex: PrescribedExercise) {
+function summary(ex: PrescribedExercise, estimatedOneRms?: Record<string, number>) {
   const quantity =
     ex.perSetEnabled
       ? `${ex.setCount} sets`
-      : ex.method === 'amrap' || ex.method === 'rpe' || ex.method === 'to_failure'
-      ? `${ex.setCount} sets`
-      : ex.method === 'rir'
-        ? `${ex.setCount} × RIR ${ex.repsMin}`
-        : ex.method === 'timed'
-          ? `${ex.setCount} × ${ex.repsMin}s`
-          : `${ex.setCount} × ${ex.repsMin}${ex.repsMax ? `–${ex.repsMax}` : ''}`
+      : ex.method === 'rpe'
+        ? `${ex.setCount} × ${ex.repsMin ? `${ex.repsMin} reps ` : ''}RPE ${ex.methodTarget ?? '—'}`
+        : ex.method === 'amrap' || ex.method === 'to_failure'
+          ? `${ex.setCount} sets`
+          : ex.method === 'rir'
+            ? `${ex.setCount} × RIR ${ex.repsMin}`
+            : ex.method === 'timed'
+              ? `${ex.setCount} × ${ex.repsMin}s`
+              : `${ex.setCount} × ${ex.repsMin}${ex.repsMax ? `–${ex.repsMax}` : ''}`
   const methodLabel = ex.method === 'reps_range' ? 'rep range' : ex.method.replace('_', ' ')
-  return [ex.category?.replace('_', ' '), ex.equipment, quantity, methodLabel, ex.perSetEnabled ? null : ex.loadPrescription]
+  const loadText = ex.perSetEnabled
+    ? null
+    : formatLoadDisplay(ex.loadPrescription, ex.loadConfig, ex.movementId, estimatedOneRms)
+  return [ex.category?.replace('_', ' '), ex.equipment, quantity, methodLabel, loadText]
     .filter(Boolean)
     .join(' · ')
 }
 
-export function setTarget(ex: PrescribedExercise, setIndex: number) {
+export function setTarget(
+  ex: PrescribedExercise,
+  setIndex: number,
+  estimatedOneRms?: Record<string, number>,
+) {
   const set = ex.setPrescriptions?.[setIndex]
   if (!set) return null
+  const setMethod = set.method ?? ex.method
   const qty =
-    ex.method === 'timed'
-      ? `${set.repsMin}s`
-      : ex.method === 'rir'
-        ? `RIR ${set.repsMin}`
-        : `${set.repsMin}${set.repsMax != null ? `–${set.repsMax}` : ''} reps`
-  return [qty, set.loadPrescription].filter(Boolean).join(' · ')
+    setMethod === 'amrap'
+      ? 'AMRAP'
+      : setMethod === 'to_failure'
+        ? 'To failure'
+        : setMethod === 'rpe'
+          ? `${set.repsMin ? `${set.repsMin} reps · ` : ''}RPE ${set.methodTarget ?? ex.methodTarget ?? '—'}`
+          : setMethod === 'timed'
+            ? `${set.repsMin}s`
+            : setMethod === 'rir'
+              ? `RIR ${set.repsMin}`
+              : `${set.repsMin}${set.repsMax != null ? `–${set.repsMax}` : ''} reps`
+  const loadText = formatLoadDisplay(
+    set.loadPrescription,
+    set.loadConfig,
+    ex.movementId,
+    estimatedOneRms,
+  )
+  return [qty, loadText].filter(Boolean).join(' · ')
 }
 
 export function formatTempo(tempo?: Tempo | null) {
@@ -117,10 +147,14 @@ export function formatTempo(tempo?: Tempo | null) {
 export function PrescribedExerciseCard({
   exercise: ex,
   actions,
+  showRest = true,
+  estimatedOneRms,
   children,
 }: {
   exercise: PrescribedExercise
   actions?: ReactNode
+  showRest?: boolean
+  estimatedOneRms?: Record<string, number>
   children?: ReactNode
 }) {
   const vid = ex.youtubeUrl ? youtubeId(ex.youtubeUrl) : null
@@ -131,14 +165,14 @@ export function PrescribedExerciseCard({
       <div className="flex flex-col items-stretch gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0">
           <div className="font-semibold">
-            {ex.supersetGroup ? `${ex.supersetGroup}${ex.supersetOrder ?? ''} · ` : ''}
+            {ex.supersetGroup ? `${formatSupersetTag(ex.supersetGroup, ex.supersetOrder)} · ` : ''}
             {ex.movementName}
           </div>
-          <p className="text-sm text-muted">{summary(ex)}</p>
+          <p className="text-sm text-muted">{summary(ex, estimatedOneRms)}</p>
           {ex.perSetEnabled && !children && (
             <div className="mt-1 space-y-0.5 text-xs text-muted">
               {Array.from({ length: ex.setCount }, (_, setIndex) => {
-                const target = setTarget(ex, setIndex)
+                const target = setTarget(ex, setIndex, estimatedOneRms)
                 return target ? (
                   <p key={setIndex}>
                     Set {setIndex + 1}: {target}
@@ -161,7 +195,7 @@ export function PrescribedExerciseCard({
           ) : (
             tempo && <p className="text-xs text-muted">Tempo: {tempo}</p>
           )}
-          {ex.restAfterSetSeconds != null && (
+          {showRest && ex.restAfterSetSeconds != null && (
             <p className="text-xs text-muted">Rest {ex.restAfterSetSeconds}s between sets</p>
           )}
           {ex.notes && <p className="text-sm">{ex.notes}</p>}

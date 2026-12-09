@@ -4,9 +4,12 @@ import type {
   AdHocType,
   Equipment,
   ExerciseCategory,
+  LoadPrescriptionConfig,
+  LoggingValueLabel,
   MeResponse,
   Movement,
   MovementHistoryById,
+  MovementResultHistoryById,
   MovementPrescriptionDefaults,
   PrescribedExercise,
   Prescription,
@@ -19,10 +22,11 @@ import type {
   TempoMode,
   WorkoutTemplate,
   Program,
+  ProgramInstance,
   ProgramSession,
   VersionHistoryEvent,
 } from '../../shared/types.ts'
-import { setLogIsCompleted, warmupToText } from '../../shared/types.ts'
+import { warmupToText } from '../../shared/types.ts'
 import { movementMatchesQuery } from '../../shared/search.ts'
 import {
   assignedEvent,
@@ -93,6 +97,7 @@ export async function loadContext(
 
   const db = getDatabase()
   await ensureUserProfileColumns(db)
+  await ensureTemplateExerciseLoggingColumns(db)
   await ensureTrainerSelfClients(db)
   await ensureMovementCatalog(db)
   await ensureProgramTables(db)
@@ -157,6 +162,7 @@ export async function loadContext(
 }
 
 let userProfileColumnsReady = false
+let templateExerciseLoggingColumnsReady = false
 let trainerSelfClientsReady = false
 let movementCatalogReady = false
 let programTablesReady = false
@@ -173,6 +179,15 @@ async function ensureUserProfileColumns(db: Db) {
       ADD COLUMN IF NOT EXISTS accent_color TEXT
   `
   userProfileColumnsReady = true
+}
+
+async function ensureTemplateExerciseLoggingColumns(db: Db) {
+  if (templateExerciseLoggingColumnsReady) return
+  await db.sql`
+    ALTER TABLE template_exercises
+      ADD COLUMN IF NOT EXISTS logging_value_label TEXT NOT NULL DEFAULT 'weight'
+  `
+  templateExerciseLoggingColumnsReady = true
 }
 
 async function ensureTrainerSelfClients(db: Db) {
@@ -232,6 +247,31 @@ async function ensureProgramTables(db: Db) {
     WHERE ps.template_id = wt.id
       AND ps.program_id = p.id
       AND ps.name = wt.name
+  `
+  await db.sql`
+    ALTER TABLE sessions
+      ADD COLUMN IF NOT EXISTS matches_template BOOLEAN NOT NULL DEFAULT TRUE,
+      ADD COLUMN IF NOT EXISTS program_session_id UUID REFERENCES program_sessions(id) ON DELETE SET NULL
+  `
+  await db.sql`CREATE INDEX IF NOT EXISTS sessions_template_id_idx ON sessions (template_id)`
+  await db.sql`CREATE INDEX IF NOT EXISTS sessions_program_session_id_idx ON sessions (program_session_id)`
+  await db.sql`
+    ALTER TABLE program_sessions
+      ADD COLUMN IF NOT EXISTS matches_template BOOLEAN NOT NULL DEFAULT TRUE
+  `
+  await db.sql`CREATE INDEX IF NOT EXISTS program_sessions_template_id_idx ON program_sessions (template_id)`
+  await db.sql`
+    ALTER TABLE program_instances
+      ADD COLUMN IF NOT EXISTS matches_template BOOLEAN NOT NULL DEFAULT TRUE
+  `
+  await db.sql`CREATE INDEX IF NOT EXISTS program_instances_program_id_idx ON program_instances (program_id)`
+  await db.sql`
+    ALTER TABLE template_exercises
+      ADD COLUMN IF NOT EXISTS load_config JSONB
+  `
+  await db.sql`
+    ALTER TABLE session_set_logs
+      ADD COLUMN IF NOT EXISTS rpe NUMERIC
   `
   programTablesReady = true
 }
@@ -939,6 +979,10 @@ const CATEGORY_VALUES: ExerciseCategory[] = [
   'plyo',
 ]
 
+function loggingValueLabel(value: unknown): LoggingValueLabel {
+  return value === 'distance' || value === 'height' ? value : 'weight'
+}
+
 export async function handleCreateMovement(ctx: AppContext, req: Request) {
   const denied = requireTrainer(ctx)
   if (denied) return denied
@@ -980,6 +1024,54 @@ export async function handleCreateMovement(ctx: AppContext, req: Request) {
   `
   const movement = await movementWithVariants(ctx.db, inserted!.id)
   return json(movement, 201)
+}
+
+export async function handleRenameMovement(
+  ctx: AppContext,
+  movementId: string,
+  req: Request,
+) {
+  const denied = requireTrainer(ctx)
+  if (denied) return denied
+  const body = (await req.json()) as { name?: string }
+  const name = body.name?.trim()
+  if (!name) return error('Movement name is required')
+  if (name.length > 120) return error('Movement name must be 120 characters or fewer')
+
+  // Shared and canonical movements are copied into the trainer's library first,
+  // so a rename never changes the shared catalog for other trainers.
+  const claimed = await claimTrainerMovement(ctx, movementId)
+  if (!claimed.ok) return claimed.response
+
+  const [clash] = await ctx.db.sql<{ id: string }>`
+    SELECT id
+    FROM movements
+    WHERE trainer_id = ${ctx.trainer!.id}
+      AND lower(name) = lower(${name})
+      AND id <> ${claimed.id}
+    LIMIT 1
+  `
+  if (clash) {
+    return error(`You already have a movement named "${name}"`, 409)
+  }
+
+  await ctx.db.sql`
+    UPDATE movements
+    SET name = ${name}
+    WHERE id = ${claimed.id}
+      AND trainer_id = ${ctx.trainer!.id}
+  `
+  const affectedTemplates = await ctx.db.sql<{ template_id: string }>`
+    SELECT DISTINCT template_id
+    FROM template_exercises
+    WHERE movement_id = ${claimed.id}
+  `
+  for (const row of affectedTemplates) {
+    await syncTemplateDependents(ctx.db, row.template_id)
+  }
+  const movement = await movementForTrainer(ctx, claimed.id)
+  if (!movement) return error('Movement not found', 404)
+  return json(movement)
 }
 
 export async function handleMaterializeSharedMovement(ctx: AppContext, req: Request) {
@@ -1161,6 +1253,7 @@ function movementDefaultsFromExercise(
     methodTarget: exercise.methodTarget ?? null,
     category: exercise.category ?? 'accessory',
     loadPrescription: exercise.loadPrescription ?? null,
+    loggingValueLabel: loggingValueLabel(exercise.loggingValueLabel),
     tempo: exercise.tempo ?? {},
     tempoMode: exercise.tempoMode ?? 'default',
     tempoPerRep: exercise.tempoPerRep ?? [],
@@ -1204,6 +1297,7 @@ export async function handleSaveMovementDefaults(
     methodTarget: body.methodTarget ?? null,
     category: body.category ?? 'accessory',
     loadPrescription: body.loadPrescription ?? null,
+    loggingValueLabel: loggingValueLabel(body.loggingValueLabel),
     tempo: body.tempo ?? {},
     tempoMode: body.tempoMode ?? 'default',
     tempoPerRep: body.tempoPerRep ?? [],
@@ -1277,6 +1371,8 @@ type ExerciseRow = {
   method_target: unknown
   category: ExerciseCategory | null
   load_prescription: string | null
+  load_config: unknown
+  logging_value_label: LoggingValueLabel | null
   tempo_eccentric: unknown
   tempo_pause_bottom: unknown
   tempo_concentric: unknown
@@ -1308,6 +1404,8 @@ function mapExercise(row: ExerciseRow): TemplateExercise {
     methodTarget: asNumber(row.method_target),
     category: row.category,
     loadPrescription: row.load_prescription,
+    loadConfig: parseJsonColumn<LoadPrescriptionConfig | null>(row.load_config, null),
+    loggingValueLabel: loggingValueLabel(row.logging_value_label),
     tempoEccentric: asNumber(row.tempo_eccentric),
     tempoPauseBottom: asNumber(row.tempo_pause_bottom),
     tempoConcentric: asNumber(row.tempo_concentric),
@@ -1479,6 +1577,7 @@ export async function handleUpdateTemplate(ctx: AppContext, id: string, req: Req
     WHERE id = ${id} AND trainer_id = ${ctx.trainer!.id}
   `
   const exercises = await loadExercises(ctx.db, id)
+  await syncTemplateDependents(ctx.db, id)
   return json(mapTemplate(refreshed[0] ?? row!, exercises))
 }
 
@@ -1527,7 +1626,7 @@ export async function handleCopyTemplate(ctx: AppContext, id: string) {
     INSERT INTO template_exercises (
       template_id, sort_order, movement_id, variant_id, equipment,
       set_count, reps_min, reps_max, per_set_enabled, set_prescriptions,
-      method, method_target, category, load_prescription,
+      method, method_target, category, load_prescription, load_config, logging_value_label,
       tempo_eccentric, tempo_pause_bottom, tempo_concentric, tempo_pause_top,
       tempo_mode, tempo_per_rep,
       rest_after_set_seconds, rest_after_exercise_seconds,
@@ -1536,7 +1635,7 @@ export async function handleCopyTemplate(ctx: AppContext, id: string) {
     SELECT
       ${row!.id}, sort_order, movement_id, variant_id, equipment,
       set_count, reps_min, reps_max, per_set_enabled, set_prescriptions,
-      method, method_target, category, load_prescription,
+      method, method_target, category, load_prescription, load_config, logging_value_label,
       tempo_eccentric, tempo_pause_bottom, tempo_concentric, tempo_pause_top,
       tempo_mode, tempo_per_rep,
       rest_after_set_seconds, rest_after_exercise_seconds,
@@ -1566,7 +1665,40 @@ type ProgramSessionRow = {
   week_index: number
   weekday: number
   prescription: unknown
+  matches_template?: boolean
   version_history?: unknown
+}
+
+type ProgramInstanceRow = {
+  id: string
+  program_id: string | null
+  client_id: string
+  trainer_id: string
+  program_name: string
+  week_count: number
+  start_date: unknown
+  matches_template?: boolean
+  created_at: unknown
+  client_name: string
+}
+
+function mapProgramInstance(
+  row: ProgramInstanceRow,
+  sessions?: Session[],
+): ProgramInstance {
+  return {
+    id: row.id,
+    programId: row.program_id,
+    clientId: row.client_id,
+    trainerId: row.trainer_id,
+    programName: row.program_name,
+    weekCount: row.week_count,
+    startDate: asDate(row.start_date),
+    matchesTemplate: row.matches_template ?? true,
+    createdAt: asIso(row.created_at) ?? '',
+    clientName: row.client_name,
+    sessions,
+  }
 }
 
 function mapProgramSession(row: ProgramSessionRow): ProgramSession {
@@ -1585,6 +1717,7 @@ function mapProgramSession(row: ProgramSessionRow): ProgramSession {
       warmup: warmupToText(prescription.warmup),
       exercises: prescription.exercises ?? [],
     },
+    matchesTemplate: row.matches_template ?? true,
     versionHistory: parseVersionHistory(row.version_history),
   }
 }
@@ -1696,6 +1829,17 @@ export async function handleUpdateProgram(ctx: AppContext, id: string, req: Requ
   )
   if (weekCount < existing.week_count) {
     await ctx.db.sql`
+      DELETE FROM sessions
+      WHERE program_session_id IN (
+        SELECT id FROM program_sessions WHERE program_id = ${id} AND week_index >= ${weekCount}
+      )
+        AND matches_template = TRUE
+        AND status = 'assigned'
+        AND NOT EXISTS (
+          SELECT 1 FROM session_set_logs l WHERE l.session_id = sessions.id
+        )
+    `
+    await ctx.db.sql`
       DELETE FROM program_sessions
       WHERE program_id = ${id} AND week_index >= ${weekCount}
     `
@@ -1726,6 +1870,7 @@ export async function handleUpdateProgram(ctx: AppContext, id: string, req: Requ
     RETURNING *
   `
   const sessions = await loadProgramSessions(ctx.db, id)
+  await syncProgramToInstances(ctx.db, id)
   return json(mapProgram(row!, sessions))
 }
 
@@ -1822,6 +1967,7 @@ export async function handleAddProgramSessions(ctx: AppContext, programId: strin
     )
   }
   await ctx.db.sql`UPDATE programs SET updated_at = NOW() WHERE id = ${programId}`
+  await syncProgramToInstances(ctx.db, programId)
   return json(created, 201)
 }
 
@@ -1899,12 +2045,14 @@ export async function handleUpdateProgramSession(
         prescription = CAST(${JSON.stringify(prescription)} AS jsonb),
         week_index = ${weekIndex},
         weekday = ${weekday},
+        matches_template = FALSE,
         updated_at = NOW()
     WHERE id = ${sessionId}
     RETURNING *
   `
   await appendHistory(ctx.db, 'program_sessions', sessionId, history)
   await ctx.db.sql`UPDATE programs SET updated_at = NOW() WHERE id = ${programId}`
+  await syncProgramToInstances(ctx.db, programId)
   return json({
     ...mapProgramSession(row!),
     versionHistory: [...parseVersionHistory(row!.version_history), ...history],
@@ -1921,6 +2069,15 @@ export async function handleDeleteProgramSession(
   const program = await ownedProgram(ctx, programId)
   if (!program) return error('Program not found', 404)
   await ctx.db.sql`
+    DELETE FROM sessions
+    WHERE program_session_id = ${sessionId}
+      AND matches_template = TRUE
+      AND status = 'assigned'
+      AND NOT EXISTS (
+        SELECT 1 FROM session_set_logs l WHERE l.session_id = sessions.id
+      )
+  `
+  await ctx.db.sql`
     DELETE FROM program_sessions
     WHERE id = ${sessionId} AND program_id = ${programId}
   `
@@ -1933,43 +2090,137 @@ export async function handleAssignProgram(ctx: AppContext, programId: string, re
   if (denied) return denied
   const program = await ownedProgram(ctx, programId)
   if (!program) return error('Program not found', 404)
-  const body = (await req.json()) as { clientId?: string; startDate?: string }
-  if (!body.clientId || !body.startDate) return error('clientId and startDate are required')
+  const body = (await req.json()) as {
+    clientId?: string
+    clientIds?: string[]
+    startDate?: string
+  }
+  const requested = [
+    ...new Set([...(body.clientIds ?? []), ...(body.clientId ? [body.clientId] : [])]),
+  ]
+  if (requested.length === 0 || !body.startDate) {
+    return error('Choose at least one client and a start date')
+  }
+  if (requested.length > 100) return error('Assign to 100 clients or fewer at a time')
   const startMonday = mondayOf(body.startDate)
   if (!startMonday) return error('startDate is invalid')
-  const clients = await ctx.db.sql<{ id: string }>`
-    SELECT id FROM clients
-    WHERE id = ${body.clientId}
-      AND trainer_id = ${ctx.trainer!.id}
-      AND is_self = FALSE
-  `
-  if (!clients[0]) return error('Client not found', 404)
-  const programSessions = await loadProgramSessions(ctx.db, programId)
-  const created = []
-  for (const item of programSessions) {
-    const scheduledDate = addUtcDays(startMonday, item.weekIndex * 7 + item.weekday)
-    const [row] = await ctx.db.sql<SessionRow>`
-      INSERT INTO sessions (
-        client_id, trainer_id, template_id, name, scheduled_date, prescription, version_history
-      ) VALUES (
-        ${body.clientId},
-        ${ctx.trainer!.id},
-        ${item.templateId},
-        ${item.name},
-        ${scheduledDate},
-        CAST(${JSON.stringify(item.prescription)} AS jsonb),
-        CAST(${JSON.stringify([assignedEvent(item.name)])} AS jsonb)
-      )
-      RETURNING *
+
+  // Validate every client before writing anything so a bad id cannot leave
+  // some clients assigned and others not.
+  const targets: { id: string; name: string }[] = []
+  for (const clientId of requested) {
+    const rows = await ctx.db.sql<{ id: string; name: string }>`
+      SELECT c.id, u.name
+      FROM clients c
+      JOIN users u ON u.id = c.user_id
+      WHERE c.id = ${clientId}
+        AND c.trainer_id = ${ctx.trainer!.id}
+        AND c.is_self = FALSE
     `
-    created.push(mapSession(row!))
-    if (item.templateId) {
-      await appendHistory(ctx.db, 'workout_templates', item.templateId, [
-        assignedEvent(item.name),
-      ])
-    }
+    if (!rows[0]) return error('Client not found', 404)
+    targets.push(rows[0])
   }
-  return json(created, 201)
+
+  const programSessions = await loadProgramSessions(ctx.db, programId)
+  const instances: { id: string; clientId: string; clientName: string; sessionCount: number }[] =
+    []
+  for (const target of targets) {
+    const [instance] = await ctx.db.sql<{ id: string }>`
+      INSERT INTO program_instances (
+        program_id, client_id, trainer_id, program_name, week_count, start_date
+      ) VALUES (
+        ${programId},
+        ${target.id},
+        ${ctx.trainer!.id},
+        ${program.name},
+        ${program.week_count},
+        ${startMonday}
+      )
+      RETURNING id
+    `
+    let sessionCount = 0
+    for (const item of programSessions) {
+      const scheduledDate = addUtcDays(startMonday, item.weekIndex * 7 + item.weekday)
+      await ctx.db.sql`
+        INSERT INTO sessions (
+          client_id, trainer_id, template_id, program_instance_id, program_session_id,
+          matches_template, name, scheduled_date, prescription, version_history
+        ) VALUES (
+          ${target.id},
+          ${ctx.trainer!.id},
+          ${item.templateId},
+          ${instance!.id},
+          ${item.id},
+          TRUE,
+          ${item.name},
+          ${scheduledDate},
+          CAST(${JSON.stringify(item.prescription)} AS jsonb),
+          CAST(${JSON.stringify([assignedEvent(item.name)])} AS jsonb)
+        )
+      `
+      sessionCount += 1
+      if (item.templateId) {
+        await appendHistory(ctx.db, 'workout_templates', item.templateId, [
+          assignedEvent(item.name),
+        ])
+      }
+    }
+    instances.push({
+      id: instance!.id,
+      clientId: target.id,
+      clientName: target.name,
+      sessionCount,
+    })
+  }
+  return json({ instances }, 201)
+}
+
+export async function handleListProgramInstances(ctx: AppContext, req: Request) {
+  const denied = requireTrainer(ctx)
+  if (denied) return denied
+  const clientId = new URL(req.url).searchParams.get('clientId')
+  const rows = clientId
+    ? await ctx.db.sql<ProgramInstanceRow>`
+        SELECT pi.*, u.name AS client_name
+        FROM program_instances pi
+        JOIN clients c ON c.id = pi.client_id
+        JOIN users u ON u.id = c.user_id
+        WHERE pi.trainer_id = ${ctx.trainer!.id}
+          AND pi.client_id = ${clientId}
+        ORDER BY pi.created_at DESC
+      `
+    : await ctx.db.sql<ProgramInstanceRow>`
+        SELECT pi.*, u.name AS client_name
+        FROM program_instances pi
+        JOIN clients c ON c.id = pi.client_id
+        JOIN users u ON u.id = c.user_id
+        WHERE pi.trainer_id = ${ctx.trainer!.id}
+        ORDER BY pi.created_at DESC
+      `
+  return json(rows.map((row) => mapProgramInstance(row)))
+}
+
+export async function handleGetProgramInstance(ctx: AppContext, id: string) {
+  const denied = requireTrainer(ctx)
+  if (denied) return denied
+  const rows = await ctx.db.sql<ProgramInstanceRow>`
+    SELECT pi.*, u.name AS client_name
+    FROM program_instances pi
+    JOIN clients c ON c.id = pi.client_id
+    JOIN users u ON u.id = c.user_id
+    WHERE pi.id = ${id} AND pi.trainer_id = ${ctx.trainer!.id}
+  `
+  if (!rows[0]) return error('Assigned program not found', 404)
+  const sessions = await ctx.db.sql<SessionRow>`
+    SELECT s.*, u.name AS client_name, c.is_self AS is_trainer_workout
+    FROM sessions s
+    JOIN clients c ON c.id = s.client_id
+    JOIN users u ON u.id = c.user_id
+    WHERE s.program_instance_id = ${id}
+      AND s.trainer_id = ${ctx.trainer!.id}
+    ORDER BY s.scheduled_date ASC, s.created_at ASC
+  `
+  return json(mapProgramInstance(rows[0], sessions.map((row) => mapSession(row))))
 }
 
 export async function handleUpsertExercise(
@@ -2022,6 +2273,8 @@ export async function handleUpsertExercise(
         method_target = ${body.methodTarget ?? null},
         category = ${body.category ?? 'accessory'},
         load_prescription = ${body.loadPrescription || null},
+        load_config = ${body.loadConfig ? JSON.stringify(body.loadConfig) : null}::jsonb,
+        logging_value_label = ${loggingValueLabel(body.loggingValueLabel)},
         tempo_eccentric = ${body.tempoEccentric ?? null},
         tempo_pause_bottom = ${body.tempoPauseBottom ?? null},
         tempo_concentric = ${body.tempoConcentric ?? null},
@@ -2058,6 +2311,7 @@ export async function handleUpsertExercise(
       WHERE id = ${templateId}
       RETURNING *
     `
+    await syncTemplateDependents(ctx.db, templateId)
     // Return the whole template so the editor can reconcile in one round trip
     // instead of following the save with a refetch.
     return json(mapTemplate(templateRow!, await loadExercises(ctx.db, templateId)))
@@ -2071,7 +2325,7 @@ export async function handleUpsertExercise(
     INSERT INTO template_exercises (
       template_id, sort_order, movement_id, variant_id, equipment,
       set_count, reps_min, reps_max, per_set_enabled, set_prescriptions,
-      method, method_target, category, load_prescription,
+      method, method_target, category, load_prescription, load_config, logging_value_label,
       tempo_eccentric, tempo_pause_bottom, tempo_concentric, tempo_pause_top,
       tempo_mode, tempo_per_rep,
       rest_after_set_seconds, rest_after_exercise_seconds,
@@ -2083,6 +2337,8 @@ export async function handleUpsertExercise(
       CAST(${JSON.stringify(body.setPrescriptions ?? [])} AS jsonb),
       ${body.method ?? 'straight'}, ${body.methodTarget ?? null},
       ${body.category ?? 'accessory'}, ${body.loadPrescription || null},
+      ${body.loadConfig ? JSON.stringify(body.loadConfig) : null}::jsonb,
+      ${loggingValueLabel(body.loggingValueLabel)},
       ${body.tempoEccentric ?? null}, ${body.tempoPauseBottom ?? null},
       ${body.tempoConcentric ?? null}, ${body.tempoPauseTop ?? null},
       ${body.tempoMode ?? 'default'}, CAST(${JSON.stringify(body.tempoPerRep ?? [])} AS jsonb),
@@ -2101,6 +2357,7 @@ export async function handleUpsertExercise(
   await ctx.db.sql`UPDATE workout_templates SET updated_at = NOW() WHERE id = ${templateId}`
   const createdExercise = mapExercise(inserted[0]!)
   await appendTemplateEdits(ctx.db, templateId, [`Added ${createdExercise.movementName}`])
+  await syncTemplateDependents(ctx.db, templateId)
   return json(createdExercise, 201)
 }
 
@@ -2220,6 +2477,7 @@ export async function handleReorderExercises(
     SELECT * FROM workout_templates
     WHERE id = ${templateId} AND trainer_id = ${ctx.trainer!.id}
   `
+  await syncTemplateDependents(ctx.db, templateId)
   return json(mapTemplate(refreshed[0] ?? rows[0]!, exercises))
 }
 
@@ -2251,6 +2509,7 @@ export async function handleDeleteExercise(
   if (existing[0]) {
     await appendTemplateEdits(ctx.db, templateId, [`Removed ${mapExercise(existing[0]).movementName}`])
   }
+  await syncTemplateDependents(ctx.db, templateId)
   return json({ ok: true })
 }
 
@@ -2322,6 +2581,8 @@ async function buildPrescription(db: Db, templateId: string): Promise<Prescripti
         methodTarget: ex.methodTarget,
         category: ex.category,
         loadPrescription: ex.loadPrescription,
+        loadConfig: ex.loadConfig ?? null,
+        loggingValueLabel: ex.loggingValueLabel,
         tempo: {
           eccentric: ex.tempoEccentric,
           pauseBottom: ex.tempoPauseBottom,
@@ -2341,11 +2602,155 @@ async function buildPrescription(db: Db, templateId: string): Promise<Prescripti
   }
 }
 
+async function syncProgramToInstances(db: Db, programId: string) {
+  const [program] = await db.sql<{ id: string; name: string; week_count: number }>`
+    SELECT id, name, week_count
+    FROM programs
+    WHERE id = ${programId}
+  `
+  if (!program) return
+
+  const instances = await db.sql<{
+    id: string
+    client_id: string
+    trainer_id: string
+    start_date: unknown
+  }>`
+    SELECT id, client_id, trainer_id, start_date
+    FROM program_instances
+    WHERE program_id = ${programId}
+      AND matches_template = TRUE
+  `
+  if (instances.length === 0) return
+
+  const programSessions = await loadProgramSessions(db, programId)
+
+  for (const instance of instances) {
+    await db.sql`
+      UPDATE program_instances
+      SET program_name = ${program.name},
+          week_count = ${program.week_count}
+      WHERE id = ${instance.id}
+    `
+    const startMonday = asDate(instance.start_date)
+    const existingRows = await db.sql<{
+      id: string
+      program_session_id: string | null
+    }>`
+      SELECT id, program_session_id
+      FROM sessions
+      WHERE program_instance_id = ${instance.id}
+    `
+    const existingByProgramSession = new Map<string, string>()
+    for (const row of existingRows) {
+      if (row.program_session_id) {
+        existingByProgramSession.set(row.program_session_id, row.id)
+      }
+    }
+
+    for (const item of programSessions) {
+      const scheduledDate = addUtcDays(startMonday, item.weekIndex * 7 + item.weekday)
+      const prescriptionJson = JSON.stringify(item.prescription)
+      const existingSessionId = existingByProgramSession.get(item.id)
+      if (existingSessionId) {
+        await db.sql`
+          UPDATE sessions
+          SET name = ${item.name},
+              scheduled_date = ${scheduledDate},
+              prescription = CAST(${prescriptionJson} AS jsonb)
+          WHERE id = ${existingSessionId}
+            AND matches_template = TRUE
+            AND status = 'assigned'
+            AND NOT EXISTS (
+              SELECT 1 FROM session_set_logs l WHERE l.session_id = sessions.id
+            )
+        `
+      } else {
+        await db.sql`
+          INSERT INTO sessions (
+            client_id, trainer_id, template_id, program_instance_id, program_session_id,
+            matches_template, name, scheduled_date, prescription, version_history
+          ) VALUES (
+            ${instance.client_id},
+            ${instance.trainer_id},
+            ${item.templateId},
+            ${instance.id},
+            ${item.id},
+            TRUE,
+            ${item.name},
+            ${scheduledDate},
+            CAST(${prescriptionJson} AS jsonb),
+            CAST(${JSON.stringify([assignedEvent(item.name)])} AS jsonb)
+          )
+        `
+      }
+    }
+  }
+}
+
+async function syncTemplateDependents(db: Db, templateId: string) {
+  const [template] = await db.sql<{ id: string; name: string }>`
+    SELECT id, name
+    FROM workout_templates
+    WHERE id = ${templateId}
+  `
+  if (!template) return
+
+  const prescription = await buildPrescription(db, templateId)
+  const prescriptionJson = JSON.stringify(prescription)
+
+  // 1. Standalone assigned sessions that still match this template and have no logs.
+  await db.sql`
+    UPDATE sessions
+    SET name = ${template.name},
+        prescription = CAST(${prescriptionJson} AS jsonb)
+    WHERE template_id = ${templateId}
+      AND program_instance_id IS NULL
+      AND matches_template = TRUE
+      AND status = 'assigned'
+      AND NOT EXISTS (
+        SELECT 1 FROM session_set_logs l WHERE l.session_id = sessions.id
+      )
+  `
+
+  // 2. Program sessions that still match this template, then cascade to their instances.
+  const programSessions = await db.sql<{
+    id: string
+    program_id: string
+    week_index: number
+    program_name: string
+  }>`
+    SELECT ps.id, ps.program_id, ps.week_index, p.name AS program_name
+    FROM program_sessions ps
+    JOIN programs p ON p.id = ps.program_id
+    WHERE ps.template_id = ${templateId}
+      AND ps.matches_template = TRUE
+  `
+  const affectedProgramIds = new Set<string>()
+  for (const ps of programSessions) {
+    const nextName = `${template.name} - Week ${ps.week_index + 1} - ${ps.program_name}`
+    await db.sql`
+      UPDATE program_sessions
+      SET name = ${nextName},
+          prescription = CAST(${prescriptionJson} AS jsonb),
+          updated_at = NOW()
+      WHERE id = ${ps.id}
+    `
+    affectedProgramIds.add(ps.program_id)
+  }
+  for (const programId of affectedProgramIds) {
+    await syncProgramToInstances(db, programId)
+  }
+}
+
 type SessionRow = {
   id: string
   client_id: string
   trainer_id: string
   template_id: string | null
+  program_instance_id: string | null
+  program_session_id?: string | null
+  matches_template?: boolean
   name: string
   scheduled_date: unknown
   status: Session['status']
@@ -2363,6 +2768,9 @@ function mapSession(row: SessionRow, logs: SetLog[] = []): Session {
     clientId: row.client_id,
     trainerId: row.trainer_id,
     templateId: row.template_id,
+    programInstanceId: row.program_instance_id,
+    programSessionId: row.program_session_id ?? null,
+    matchesTemplate: row.matches_template ?? true,
     name: row.name,
     scheduledDate: asDate(row.scheduled_date),
     status: row.status,
@@ -2388,9 +2796,10 @@ async function loadLogs(db: Db, sessionId: string): Promise<SetLog[]> {
     set_index: number
     weight: unknown
     reps: number | null
+    rpe: unknown
     completed: boolean
   }>`
-    SELECT exercise_index, set_index, weight, reps, completed
+    SELECT exercise_index, set_index, weight, reps, rpe, completed
     FROM session_set_logs
     WHERE session_id = ${sessionId}
     ORDER BY exercise_index, set_index
@@ -2400,8 +2809,54 @@ async function loadLogs(db: Db, sessionId: string): Promise<SetLog[]> {
     setIndex: r.set_index,
     weight: asNumber(r.weight),
     reps: r.reps,
+    rpe: asNumber(r.rpe),
     completed: r.completed,
   }))
+}
+
+function collectPrescriptionMovementIds(prescription: Prescription): string[] {
+  const ids = new Set<string>()
+  for (const ex of prescription.exercises ?? []) {
+    if (ex.movementId) ids.add(ex.movementId)
+    if (ex.loadConfig?.referenceMovementId) ids.add(ex.loadConfig.referenceMovementId)
+    for (const set of ex.setPrescriptions ?? []) {
+      if (set.loadConfig?.referenceMovementId) ids.add(set.loadConfig.referenceMovementId)
+    }
+  }
+  return [...ids]
+}
+
+async function loadClientOneRms(
+  db: Db,
+  clientId: string,
+  movementIds: string[],
+): Promise<Record<string, number>> {
+  const uniqueIds = [...new Set(movementIds.filter(Boolean))]
+  if (uniqueIds.length === 0) return {}
+  const rows = await db.sql<{ movement_id: string; max_1rm: unknown }>`
+    SELECT
+      s.prescription -> 'exercises' -> l.exercise_index ->> 'movementId' AS movement_id,
+      MAX(l.weight * (1 + l.reps / 30.0)) AS max_1rm
+    FROM session_set_logs l
+    JOIN sessions s ON s.id = l.session_id
+    WHERE s.client_id = ${clientId}
+      AND s.status = 'completed'
+      AND l.weight IS NOT NULL
+      AND l.weight > 0
+      AND l.reps IS NOT NULL
+      AND l.reps > 0
+      AND s.prescription -> 'exercises' -> l.exercise_index ->> 'movementId'
+        = ANY(string_to_array(${uniqueIds.join(',')}, ','))
+    GROUP BY movement_id
+  `
+  const result: Record<string, number> = {}
+  for (const row of rows) {
+    const val = asNumber(row.max_1rm)
+    if (row.movement_id && val != null && val > 0) {
+      result[row.movement_id] = Math.round(val * 10) / 10
+    }
+  }
+  return result
 }
 
 export async function handleAssignSession(ctx: AppContext, req: Request) {
@@ -2514,7 +2969,28 @@ export async function handleGetSession(ctx: AppContext, id: string) {
     return error('Session not found', 404)
   }
   const logs = await loadLogs(ctx.db, id)
-  return json(mapSession(rows[0], logs))
+  const session = mapSession(rows[0], logs)
+  const movementIds = collectPrescriptionMovementIds(session.prescription)
+  session.estimatedOneRms = await loadClientOneRms(ctx.db, rows[0].client_id, movementIds)
+  return json(session)
+}
+
+export async function handleGetOneRms(ctx: AppContext, req: Request) {
+  const url = new URL(req.url)
+  const movementIds = [
+    ...new Set(
+      (url.searchParams.get('movementIds') ?? '')
+        .split(',')
+        .map((id) => id.trim())
+        .filter(Boolean),
+    ),
+  ]
+  if (movementIds.length === 0) return json({})
+  if (movementIds.length > 100) return error('A maximum of 100 movementIds is allowed')
+  const subjectClient = await authorizedClient(ctx, url.searchParams.get('clientId'))
+  if (!subjectClient) return error('Client not found', 404)
+  const oneRms = await loadClientOneRms(ctx.db, subjectClient.id, movementIds)
+  return json(oneRms)
 }
 
 function validSessionPrescription(value: unknown): value is Prescription {
@@ -2544,7 +3020,9 @@ function validSessionPrescription(value: unknown): value is Prescription {
       exercise.setCount < 0 ||
       exercise.setCount > 100 ||
       !Number.isFinite(exercise.repsMin) ||
-      !methods.includes(exercise.method)
+      !methods.includes(exercise.method) ||
+      (exercise.loggingValueLabel != null &&
+        !['weight', 'distance', 'height'].includes(exercise.loggingValueLabel))
     ) {
       return false
     }
@@ -2611,7 +3089,8 @@ export async function handleUpdateSession(ctx: AppContext, id: string, req: Requ
     UPDATE sessions AS s
     SET
       name = ${name},
-      prescription = CAST(${JSON.stringify(body.prescription)} AS jsonb)
+      prescription = CAST(${JSON.stringify(body.prescription)} AS jsonb),
+      matches_template = FALSE
     WHERE s.id = ${id}
       AND s.trainer_id = ${ctx.trainer!.id}
       AND s.status = 'assigned'
@@ -2661,15 +3140,17 @@ export async function handleLogSession(ctx: AppContext, id: string, req: Request
     for (const log of body.logs) {
       await ctx.db.sql`
         INSERT INTO session_set_logs (
-          session_id, exercise_index, set_index, weight, reps, completed
-        )         VALUES (
+          session_id, exercise_index, set_index, weight, reps, rpe, completed
+        ) VALUES (
           ${id}, ${log.exerciseIndex}, ${log.setIndex},
-          ${log.weight ?? null}, ${log.reps ?? null}, ${setLogIsCompleted(log)}
+          ${log.weight ?? null}, ${log.reps ?? null}, ${log.rpe ?? null},
+          ${Boolean(log.completed)}
         )
         ON CONFLICT (session_id, exercise_index, set_index)
         DO UPDATE SET
           weight = EXCLUDED.weight,
           reps = EXCLUDED.reps,
+          rpe = EXCLUDED.rpe,
           completed = EXCLUDED.completed
       `
     }
@@ -2898,6 +3379,72 @@ export async function handleActivity(ctx: AppContext, req: Request) {
   })
 }
 
+export async function handleSessionResultHistory(ctx: AppContext, sessionId: string) {
+  const sessions = await ctx.db.sql<SessionRow>`
+    SELECT * FROM sessions WHERE id = ${sessionId}
+  `
+  const session = sessions[0]
+  if (!session || !(await canViewSession(ctx, session))) {
+    return error('Session not found', 404)
+  }
+  const prescription = parseJsonColumn<Prescription>(session.prescription, {
+    warmup: '',
+    exercises: [],
+  })
+  const movementIds = [
+    ...new Set(prescription.exercises.map((exercise) => exercise.movementId).filter(Boolean)),
+  ]
+  const history: MovementResultHistoryById = Object.fromEntries(
+    movementIds.map((movementId) => [movementId, []]),
+  )
+  if (movementIds.length === 0) return json(history)
+
+  const rows = await ctx.db.sql<{
+    movement_id: string
+    session_id: string
+    scheduled_date: unknown
+    name: string
+    best_value: unknown
+    total_reps: unknown
+    estimated_one_rm: unknown
+  }>`
+    SELECT
+      s.prescription -> 'exercises' -> l.exercise_index ->> 'movementId' AS movement_id,
+      s.id AS session_id,
+      s.scheduled_date,
+      s.name,
+      MAX(l.weight) AS best_value,
+      SUM(l.reps) AS total_reps,
+      MAX(
+        CASE
+          WHEN l.weight IS NOT NULL AND l.reps IS NOT NULL AND l.reps > 0
+          THEN l.weight * (1 + l.reps / 30.0)
+          ELSE NULL
+        END
+      ) AS estimated_one_rm
+    FROM session_set_logs l
+    JOIN sessions s ON s.id = l.session_id
+    WHERE s.client_id = ${session.client_id}
+      AND s.status = 'completed'
+      AND (l.weight IS NOT NULL OR l.reps IS NOT NULL)
+      AND s.prescription -> 'exercises' -> l.exercise_index ->> 'movementId'
+        = ANY(string_to_array(${movementIds.join(',')}, ','))
+    GROUP BY movement_id, s.id, s.scheduled_date, s.name, s.completed_at
+    ORDER BY movement_id, s.scheduled_date ASC, s.completed_at ASC NULLS LAST, s.id
+  `
+  for (const row of rows) {
+    history[row.movement_id]?.push({
+      sessionId: row.session_id,
+      date: asDate(row.scheduled_date),
+      sessionName: row.name,
+      bestValue: asNumber(row.best_value),
+      totalReps: asNumber(row.total_reps),
+      estimatedOneRm: asNumber(row.estimated_one_rm),
+    })
+  }
+  return json(history)
+}
+
 export async function handleExerciseHistory(ctx: AppContext, req: Request) {
   const url = new URL(req.url)
   const movementId = url.searchParams.get('movementId')
@@ -2911,8 +3458,9 @@ export async function handleExerciseHistory(ctx: AppContext, req: Request) {
     set_index: number
     weight: unknown
     reps: number | null
+    rpe: unknown
   }>`
-    SELECT s.id AS session_id, s.scheduled_date, s.name, l.set_index, l.weight, l.reps
+    SELECT s.id AS session_id, s.scheduled_date, s.name, l.set_index, l.weight, l.reps, l.rpe
     FROM session_set_logs l
     JOIN sessions s ON s.id = l.session_id
     WHERE s.client_id = ${subjectClient.id}
@@ -2929,6 +3477,7 @@ export async function handleExerciseHistory(ctx: AppContext, req: Request) {
       setIndex: r.set_index,
       weight: asNumber(r.weight),
       reps: r.reps,
+      rpe: asNumber(r.rpe),
     })),
   )
 }
@@ -2957,6 +3506,7 @@ export async function handleExerciseHistoryBatch(ctx: AppContext, req: Request) 
     set_index: number
     weight: unknown
     reps: number | null
+    rpe: unknown
   }>`
     WITH matching_logs AS (
       SELECT
@@ -2967,6 +3517,7 @@ export async function handleExerciseHistoryBatch(ctx: AppContext, req: Request) 
         l.set_index,
         l.weight,
         l.reps,
+        l.rpe,
         ROW_NUMBER() OVER (
           PARTITION BY s.prescription -> 'exercises' -> l.exercise_index ->> 'movementId'
           ORDER BY s.scheduled_date DESC, s.completed_at DESC NULLS LAST, s.id, l.set_index ASC
@@ -2978,7 +3529,7 @@ export async function handleExerciseHistoryBatch(ctx: AppContext, req: Request) 
         AND s.prescription -> 'exercises' -> l.exercise_index ->> 'movementId'
           = ANY(string_to_array(${movementIds.join(',')}, ','))
     )
-    SELECT movement_id, session_id, scheduled_date, name, set_index, weight, reps
+    SELECT movement_id, session_id, scheduled_date, name, set_index, weight, reps, rpe
     FROM matching_logs
     WHERE movement_row <= 80
     ORDER BY movement_id, scheduled_date DESC, set_index ASC

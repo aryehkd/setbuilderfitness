@@ -36,6 +36,7 @@ export function ShareWithTrainer({
     } catch (err) {
       setLookup(null)
       setError(err instanceof Error ? err.message : 'Trainer not found')
+      throw err
     }
   }
 
@@ -53,6 +54,7 @@ export function ShareWithTrainer({
       setCode('')
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not share')
+      throw err
     } finally {
       setBusy(false)
     }
@@ -98,11 +100,11 @@ export function ShareWithTrainer({
       {error ? <p className="text-sm text-red-300">{error}</p> : null}
       <div className="flex flex-wrap gap-2">
         {!lookup ? (
-          <Button type="button" disabled={!code.trim() || busy} onClick={() => void findTrainer()}>
+          <Button type="button" disabled={!code.trim() || busy} onClick={() => findTrainer()}>
             Find
           </Button>
         ) : (
-          <Button type="button" disabled={busy} onClick={() => void share()}>
+          <Button type="button" disabled={busy} onClick={() => share()}>
             {busy ? 'Sharing…' : 'Share'}
           </Button>
         )}

@@ -64,11 +64,25 @@ export type Tempo = {
 }
 
 export type TempoMode = 'default' | 'per_rep'
+export type LoggingValueLabel = 'weight' | 'distance' | 'height'
+
+export type LoadPrescriptionMode = 'text' | 'percent_1rm' | 'percent_1rm_range'
+
+export type LoadPrescriptionConfig = {
+  mode: LoadPrescriptionMode
+  percentMin?: number | null
+  percentMax?: number | null
+  referenceMovementId?: string | null
+  referenceMovementName?: string | null
+}
 
 export type SetPrescription = {
   repsMin: number
   repsMax?: number | null
   loadPrescription?: string | null
+  loadConfig?: LoadPrescriptionConfig | null
+  method?: SetMethod
+  methodTarget?: number | null
 }
 
 export type MovementPrescriptionDefaults = {
@@ -83,6 +97,8 @@ export type MovementPrescriptionDefaults = {
   methodTarget?: number | null
   category?: ExerciseCategory | null
   loadPrescription?: string | null
+  loadConfig?: LoadPrescriptionConfig | null
+  loggingValueLabel?: LoggingValueLabel
   tempo?: Tempo
   tempoMode?: TempoMode
   tempoPerRep?: Tempo[]
@@ -106,6 +122,8 @@ export type PrescribedExercise = {
   methodTarget?: number | null
   category?: ExerciseCategory | null
   loadPrescription?: string | null
+  loadConfig?: LoadPrescriptionConfig | null
+  loggingValueLabel?: LoggingValueLabel
   tempo?: Tempo
   tempoMode?: TempoMode
   tempoPerRep?: Tempo[]
@@ -163,6 +181,8 @@ export type TemplateExercise = {
   methodTarget: number | null
   category: ExerciseCategory | null
   loadPrescription: string | null
+  loadConfig?: LoadPrescriptionConfig | null
+  loggingValueLabel: LoggingValueLabel
   tempoEccentric: number | null
   tempoPauseBottom: number | null
   tempoConcentric: number | null
@@ -201,6 +221,7 @@ export type ProgramSession = {
   weekIndex: number
   weekday: number
   prescription: Prescription
+  matchesTemplate: boolean
   versionHistory?: VersionHistoryEvent[]
 }
 
@@ -215,11 +236,26 @@ export type Program = {
   sessions?: ProgramSession[]
 }
 
+export type ProgramInstance = {
+  id: string
+  programId: string | null
+  clientId: string
+  trainerId: string
+  programName: string
+  weekCount: number
+  startDate: string
+  matchesTemplate: boolean
+  createdAt: string
+  clientName: string
+  sessions?: Session[]
+}
+
 export type SetLog = {
   exerciseIndex: number
   setIndex: number
   weight: number | null
   reps: number | null
+  rpe?: number | null
   completed: boolean
 }
 
@@ -232,6 +268,9 @@ export type Session = {
   clientId: string
   trainerId: string
   templateId: string | null
+  programInstanceId: string | null
+  programSessionId?: string | null
+  matchesTemplate: boolean
   name: string
   scheduledDate: string
   status: SessionStatus
@@ -239,6 +278,7 @@ export type Session = {
   loggedDurationSeconds: number | null
   completedAt: string | null
   logs: SetLog[]
+  estimatedOneRms?: Record<string, number>
   clientName?: string
   isTrainerWorkout?: boolean
   versionHistory?: VersionHistoryEvent[]
@@ -337,9 +377,21 @@ export type ExerciseHistoryEntry = {
   setIndex: number
   weight: number | null
   reps: number | null
+  rpe?: number | null
 }
 
 export type MovementHistoryById = Record<string, ExerciseHistoryEntry[]>
+
+export type MovementResultPoint = {
+  sessionId: string
+  date: string
+  sessionName: string
+  bestValue: number | null
+  totalReps: number | null
+  estimatedOneRm: number | null
+}
+
+export type MovementResultHistoryById = Record<string, MovementResultPoint[]>
 
 export type LoggedMovement = {
   id: string

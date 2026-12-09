@@ -5,19 +5,95 @@ import {
   useRef,
   useState,
   type ButtonHTMLAttributes,
+  type CSSProperties,
   type InputHTMLAttributes,
+  type MouseEvent,
   type ReactNode,
   type SelectHTMLAttributes,
   type TextareaHTMLAttributes,
 } from 'react'
 
+export type ButtonActionStatus = 'idle' | 'pending' | 'success'
+
+export function PencilIcon({ className = '' }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 20 20"
+      fill="none"
+      className={`h-4 w-4 shrink-0 ${className}`}
+      aria-hidden="true"
+    >
+      <path
+        d="M12.5 4.5 15.5 7.5M4 16l.8-3.2L13.6 4a1.6 1.6 0 0 1 2.3 0l.1.1a1.6 1.6 0 0 1 0 2.3L7.2 15.2 4 16Z"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  )
+}
+
+export function SpinnerIcon({ className = '' }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 20 20"
+      fill="none"
+      className={`h-4 w-4 shrink-0 animate-spin ${className}`}
+      aria-hidden="true"
+    >
+      <circle cx="10" cy="10" r="7" stroke="currentColor" strokeOpacity="0.25" strokeWidth="2" />
+      <path
+        d="M17 10a7 7 0 0 0-7-7"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+      />
+    </svg>
+  )
+}
+
+export function CheckIcon({ className = '' }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 20 20"
+      fill="none"
+      className={`h-4 w-4 shrink-0 ${className}`}
+      aria-hidden="true"
+    >
+      <path
+        d="M4.5 10.5 8 14l7.5-8"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  )
+}
+
+function isPromise(value: unknown): value is Promise<unknown> {
+  return typeof value === 'object' && value != null && 'then' in value
+}
+
 export function Page({ children }: { children: ReactNode }) {
   return <div className="mx-auto w-full max-w-5xl px-4 py-5 sm:px-6 sm:py-6">{children}</div>
 }
 
-export function Card({ children, className = '' }: { children: ReactNode; className?: string }) {
+export function Card({
+  children,
+  className = '',
+  style,
+}: {
+  children: ReactNode
+  className?: string
+  style?: CSSProperties
+}) {
   return (
-    <div className={`rounded-2xl border border-line bg-panel p-4 sm:p-5 ${className}`}>
+    <div
+      className={`rounded-2xl border border-line bg-panel p-4 sm:p-5 ${className}`}
+      style={style}
+    >
       {children}
     </div>
   )
@@ -27,21 +103,58 @@ export function Button({
   children,
   variant = 'primary',
   className = '',
+  status,
+  onClick,
+  disabled,
   ...props
-}: ButtonHTMLAttributes<HTMLButtonElement> & {
+}: Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'onClick'> & {
   variant?: 'primary' | 'ghost' | 'danger'
+  /** When set, the button shows spinner/check from this instead of the click promise. */
+  status?: ButtonActionStatus
+  onClick?: (event: MouseEvent<HTMLButtonElement>) => void | Promise<void>
 }) {
+  const [autoStatus, setAutoStatus] = useState<ButtonActionStatus>('idle')
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
+
+  const actionStatus = status ?? autoStatus
+  const pending = actionStatus === 'pending'
   const styles =
     variant === 'primary'
       ? 'bg-lime text-accent-contrast hover:brightness-95'
       : variant === 'danger'
         ? 'bg-red-900/40 text-red-200 hover:bg-red-900/60'
         : 'border border-line bg-transparent text-muted hover:text-white hover:border-muted'
+
+  const handleClick = async (event: MouseEvent<HTMLButtonElement>) => {
+    const result = onClick?.(event)
+    if (status != null || !isPromise(result)) return
+    setAutoStatus('pending')
+    try {
+      await result
+      if (mounted.current) setAutoStatus('success')
+    } catch {
+      if (mounted.current) setAutoStatus('idle')
+    }
+  }
+
   return (
     <button
-      className={`inline-flex min-h-11 items-center justify-center rounded-xl px-4 py-2.5 text-sm font-semibold disabled:opacity-50 ${styles} ${className}`}
       {...props}
+      className={`inline-flex min-h-11 items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold disabled:opacity-50 ${styles} ${className}`}
+      disabled={disabled || pending}
+      aria-busy={pending}
+      onClick={(event) => void handleClick(event)}
     >
+      {pending ? <SpinnerIcon /> : null}
+      {actionStatus === 'success' ? (
+        <CheckIcon className={variant === 'primary' ? undefined : 'text-lime'} />
+      ) : null}
       {children}
     </button>
   )
@@ -75,7 +188,7 @@ export function ConfirmButton({
   className = '',
   disabled = false,
 }: {
-  onConfirm: () => void
+  onConfirm: () => void | Promise<void>
   children: ReactNode
   confirmLabel?: string
   question?: string
@@ -107,8 +220,12 @@ export function ConfirmButton({
         className={className}
         disabled={disabled}
         onClick={() => {
-          setAsking(false)
-          onConfirm()
+          const result = onConfirm()
+          if (!isPromise(result)) {
+            setAsking(false)
+            return
+          }
+          return result.then(() => setAsking(false))
         }}
       >
         {confirmLabel}
@@ -127,12 +244,20 @@ export function ConfirmLink({
   confirmLabel = 'Confirm',
   className = '',
 }: {
-  onConfirm: () => void
+  onConfirm: () => void | Promise<void>
   children: ReactNode
   confirmLabel?: string
   className?: string
 }) {
   const [asking, setAsking] = useState(false)
+  const [status, setStatus] = useState<ButtonActionStatus>('idle')
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
 
   if (!asking) {
     return (
@@ -142,19 +267,39 @@ export function ConfirmLink({
     )
   }
 
+  const run = async () => {
+    const result = onConfirm()
+    if (!isPromise(result)) {
+      setAsking(false)
+      return
+    }
+    setStatus('pending')
+    try {
+      await result
+      if (mounted.current) setAsking(false)
+    } catch {
+      if (mounted.current) setStatus('idle')
+    }
+  }
+
   return (
     <span className="inline-flex flex-wrap items-center gap-2">
       <button
         type="button"
-        className={className}
-        onClick={() => {
-          setAsking(false)
-          onConfirm()
-        }}
+        disabled={status === 'pending'}
+        aria-busy={status === 'pending'}
+        className={`inline-flex items-center gap-1.5 ${className}`}
+        onClick={() => void run()}
       >
+        {status === 'pending' ? <SpinnerIcon className="h-3.5 w-3.5" /> : null}
         {confirmLabel}
       </button>
-      <button type="button" className={`${className} text-muted`} onClick={() => setAsking(false)}>
+      <button
+        type="button"
+        className={`${className} text-muted`}
+        disabled={status === 'pending'}
+        onClick={() => setAsking(false)}
+      >
         Cancel
       </button>
     </span>
@@ -254,6 +399,26 @@ export function Select(props: SelectHTMLAttributes<HTMLSelectElement>) {
       {...props}
       className={`min-h-11 w-full min-w-0 rounded-xl border border-line bg-ink px-3 py-2.5 text-base outline-none focus:border-lime sm:text-sm ${props.className ?? ''}`}
     />
+  )
+}
+
+export function SyncStatusBadge({
+  matchesTemplate,
+  label = 'template',
+}: {
+  matchesTemplate: boolean
+  label?: string
+}) {
+  return (
+    <span
+      className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium ${
+        matchesTemplate
+          ? 'border-lime/40 bg-lime/10 text-lime'
+          : 'border-line bg-ink text-muted'
+      }`}
+    >
+      {matchesTemplate ? `Matches ${label}` : 'Edited'}
+    </span>
   )
 }
 

@@ -9,6 +9,7 @@ import type {
   ActivityDay,
   ActivityResponse,
   Program,
+  ProgramInstance,
   Session,
   TrainerClient,
   WorkoutTemplate,
@@ -19,6 +20,7 @@ export function ClientDetailPage() {
   const [client, setClient] = useState<TrainerClient | null>(null)
   const [templates, setTemplates] = useState<WorkoutTemplate[]>([])
   const [programs, setPrograms] = useState<Program[]>([])
+  const [programInstances, setProgramInstances] = useState<ProgramInstance[]>([])
   const [sessions, setSessions] = useState<Session[]>([])
   const [activity, setActivity] = useState<ActivityDay[]>([])
   const [activityYears, setActivityYears] = useState<number[]>([])
@@ -27,16 +29,21 @@ export function ClientDetailPage() {
   const [date, setDate] = useState(new Date().toISOString().slice(0, 10))
   const [year, setYear] = useState(new Date().getFullYear())
 
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
   const load = async () => {
-    const [clients, tpls, programRows, sess] = await Promise.all([
+    const [clients, tpls, programRows, instances, sess] = await Promise.all([
       api<TrainerClient[]>('/api/clients'),
       api<WorkoutTemplate[]>('/api/templates'),
       api<Program[]>('/api/programs'),
+      api<ProgramInstance[]>(`/api/program-instances?clientId=${id}`),
       api<Session[]>(`/api/sessions?clientId=${id}`),
     ])
     setClient(clients.find((c) => c.id === id) ?? null)
     setTemplates(tpls)
     setPrograms(programRows)
+    setProgramInstances(instances)
     setSessions(sess)
     if (!templateId && tpls[0]) setTemplateId(tpls[0].id)
     if (!programId && programRows[0]) setProgramId(programRows[0].id)
@@ -56,11 +63,20 @@ export function ClientDetailPage() {
 
   const assignProgram = async () => {
     if (!id || !programId) return
-    await api(`/api/programs/${programId}/assign`, {
-      method: 'POST',
-      body: JSON.stringify({ clientId: id, startDate: date }),
-    })
-    await load()
+    setSaving(true)
+    setError(null)
+    try {
+      await api(`/api/programs/${programId}/assign`, {
+        method: 'POST',
+        body: JSON.stringify({ clientId: id, startDate: date }),
+      })
+      await load()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not assign program')
+      throw err
+    } finally {
+      setSaving(false)
+    }
   }
 
   return (
@@ -107,12 +123,38 @@ export function ClientDetailPage() {
           <div className="flex items-end">
             <Button
               className="w-full sm:w-auto"
-              disabled={!programId}
-              onClick={() => void assignProgram()}
+              disabled={!programId || saving}
+              onClick={() => assignProgram()}
             >
-              Assign program
+              {saving ? 'Assigning…' : 'Assign program'}
             </Button>
           </div>
+        </div>
+        {error ? <p className="text-sm text-red-300">{error}</p> : null}
+      </Card>
+      <Card>
+        <h2 className="mb-3 font-semibold">Assigned programs</h2>
+        <div className="grid gap-3 sm:grid-cols-2">
+          {programInstances.map((instance) => (
+            <Link
+              key={instance.id}
+              to={`/program-instances/${instance.id}`}
+              className="rounded-xl border border-line bg-ink p-3 hover:border-lime"
+            >
+              <span className="block break-words font-medium hover:text-lime">
+                {instance.programName}
+              </span>
+              <span className="mt-1 block text-xs text-muted">
+                Starts {instance.startDate} · {instance.weekCount} week
+                {instance.weekCount === 1 ? '' : 's'}
+              </span>
+            </Link>
+          ))}
+          {programInstances.length === 0 ? (
+            <p className="text-sm text-muted">
+              No tracked program assignments yet. New program assignments will appear here.
+            </p>
+          ) : null}
         </div>
       </Card>
       <Card>

@@ -37,6 +37,7 @@ export function OnboardingPage() {
     } catch (err) {
       setLookup(null)
       setError(err instanceof Error ? err.message : 'Trainer not found')
+      throw err
     }
   }
 
@@ -56,6 +57,7 @@ export function OnboardingPage() {
       navigate('/')
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not finish setup')
+      throw err
     } finally {
       setBusy(false)
     }
@@ -137,7 +139,7 @@ export function OnboardingPage() {
                         className="w-full sm:w-auto"
                         type="button"
                         variant="ghost"
-                        onClick={() => void findTrainer()}
+                        onClick={() => findTrainer()}
                       >
                         Find
                       </Button>
@@ -156,7 +158,7 @@ export function OnboardingPage() {
             <Button
               className="w-full sm:w-auto"
               disabled={busy || !canFinish}
-              onClick={() => void submit()}
+              onClick={() => submit()}
             >
               Finish setup
             </Button>

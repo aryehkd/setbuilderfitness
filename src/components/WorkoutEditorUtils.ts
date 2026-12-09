@@ -1,6 +1,7 @@
 import type {
   Equipment,
   ExerciseCategory,
+  LoggingValueLabel,
   Movement,
   MovementPrescriptionDefaults,
   PrescribedExercise,
@@ -41,6 +42,17 @@ export const EQUIPMENT: { value: Equipment; label: string }[] = [
   { value: 'other', label: 'Other' },
 ]
 
+export const LOGGING_VALUE_LABELS: { value: LoggingValueLabel; label: string }[] = [
+  { value: 'weight', label: 'Weight' },
+  { value: 'distance', label: 'Distance' },
+  { value: 'height', label: 'Height' },
+]
+
+export function loggingValueLabel(exercise: { loggingValueLabel?: LoggingValueLabel }) {
+  return LOGGING_VALUE_LABELS.find((item) => item.value === exercise.loggingValueLabel)?.label ??
+    'Weight'
+}
+
 /** Flattens a saved workout row into the shape the read-only client view renders. */
 export function toPrescribedExercise(ex: TemplateExercise): PrescribedExercise {
   return {
@@ -57,6 +69,8 @@ export function toPrescribedExercise(ex: TemplateExercise): PrescribedExercise {
     methodTarget: ex.methodTarget,
     category: ex.category,
     loadPrescription: ex.loadPrescription,
+    loadConfig: ex.loadConfig ?? null,
+    loggingValueLabel: ex.loggingValueLabel,
     tempo: {
       eccentric: ex.tempoEccentric,
       pauseBottom: ex.tempoPauseBottom,
@@ -102,6 +116,7 @@ export function prescriptionDefaultsForMovement(
     methodTarget: null,
     category: defaults.category,
     loadPrescription: null,
+    loggingValueLabel: 'weight',
     tempo: {},
     tempoMode: 'default',
     tempoPerRep: [],
@@ -127,6 +142,8 @@ export function movementDefaultsFromPrescription(
     methodTarget: exercise.methodTarget ?? null,
     category: exercise.category ?? 'accessory',
     loadPrescription: exercise.loadPrescription ?? null,
+    loadConfig: exercise.loadConfig ?? null,
+    loggingValueLabel: exercise.loggingValueLabel ?? 'weight',
     tempo: exercise.tempo ?? {},
     tempoMode: exercise.tempoMode ?? 'default',
     tempoPerRep: exercise.tempoPerRep ?? [],
@@ -175,12 +192,22 @@ export function resizeTempoPerRep(current: Tempo[] | undefined, count: number) {
 }
 
 export function fallbackSetPrescription(
-  ex: { repsMin: number; repsMax?: number | null; loadPrescription?: string | null },
+  ex: {
+    repsMin: number
+    repsMax?: number | null
+    loadPrescription?: string | null
+    loadConfig?: TemplateExercise['loadConfig']
+    method?: SetMethod
+    methodTarget?: number | null
+  },
 ): SetPrescription {
   return {
     repsMin: ex.repsMin,
     repsMax: ex.repsMax,
     loadPrescription: ex.loadPrescription,
+    loadConfig: ex.loadConfig ?? null,
+    method: ex.method,
+    methodTarget: ex.methodTarget ?? null,
   }
 }
 
@@ -202,19 +229,51 @@ export function supersetGroupKey(exercise: SupersetMember) {
   return key || null
 }
 
+const SUPERSET_COLORS = [
+  '#38bdf8', // sky-400
+  '#f472b6', // pink-400
+  '#fb923c', // orange-400
+  '#a78bfa', // violet-400
+  '#2dd4bf', // teal-400
+  '#fbbf24', // amber-400
+  '#fb7185', // rose-400
+  '#818cf8', // indigo-400
+]
+
+export function supersetLetter(order: number) {
+  const n = Math.max(1, Math.floor(order))
+  if (n <= 26) return String.fromCharCode(96 + n)
+  return `${String.fromCharCode(96 + ((n - 1) % 26) + 1)}${Math.floor((n - 1) / 26) + 1}`
+}
+
+export function formatSupersetTag(group: string, order: number | null | undefined) {
+  const clean = group.trim()
+  if (!clean) return ''
+  return order != null ? `${clean}${supersetLetter(order)}` : clean
+}
+
+export function supersetColor(group: string) {
+  const clean = group.trim()
+  const numeric = Number(clean)
+  if (Number.isInteger(numeric) && numeric >= 1) {
+    return SUPERSET_COLORS[(numeric - 1) % SUPERSET_COLORS.length]!
+  }
+  let hash = 0
+  for (let i = 0; i < clean.length; i++) {
+    hash = (hash * 31 + clean.charCodeAt(i)) >>> 0
+  }
+  return SUPERSET_COLORS[hash % SUPERSET_COLORS.length]!
+}
+
 export function nextSupersetGroup(exercises: SupersetMember[]) {
   const used = new Set(
     exercises
       .map((exercise) => exercise.supersetGroup?.trim())
       .filter((key): key is string => Boolean(key)),
   )
-  for (let i = 0; i < 26; i++) {
-    const letter = String.fromCharCode(65 + i)
-    if (!used.has(letter)) return letter
-  }
-  let n = 2
-  while (used.has(`A${n}`)) n += 1
-  return `A${n}`
+  let n = 1
+  while (used.has(String(n))) n += 1
+  return String(n)
 }
 
 export function exerciseBlocks<T extends SupersetMember>(exercises: T[]): T[][] {

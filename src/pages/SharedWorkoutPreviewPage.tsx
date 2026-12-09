@@ -36,6 +36,7 @@ export function SharedWorkoutPreviewPage() {
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not add to library')
       setBusy(false)
+      throw err
     }
   }
 
@@ -48,6 +49,7 @@ export function SharedWorkoutPreviewPage() {
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not dismiss')
       setBusy(false)
+      throw err
     }
   }
 
@@ -73,10 +75,10 @@ export function SharedWorkoutPreviewPage() {
           <h1 className="font-display text-2xl font-bold">{preview.workout.name}</h1>
         </div>
         <div className="flex flex-wrap gap-2">
-          <Button disabled={busy} onClick={() => void addToLibrary()}>
+          <Button disabled={busy} onClick={() => addToLibrary()}>
             {busy ? 'Adding…' : 'Add to my library'}
           </Button>
-          <Button variant="ghost" disabled={busy} onClick={() => void dismiss()}>
+          <Button variant="ghost" disabled={busy} onClick={() => dismiss()}>
             Dismiss
           </Button>
         </div>

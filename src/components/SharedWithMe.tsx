@@ -9,7 +9,7 @@ export function SharedWithMe({
 }: {
   type: LibraryShareResourceType
   shares: LibraryShare[]
-  onDismiss: (id: string) => void
+  onDismiss: (id: string) => void | Promise<void>
 }) {
   if (shares.length === 0) return null
   const previewPath =

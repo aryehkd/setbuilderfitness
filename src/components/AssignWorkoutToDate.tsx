@@ -6,7 +6,7 @@ import type { Session, TrainerClient, WorkoutTemplate } from '../../shared/types
 import { Button, Card, DateInput, Field } from './ui.tsx'
 
 export const ASSIGN_WORKOUT_NOTE =
-  'Assigning creates a unique session for that person and date. You can edit that assigned workout without changing the template. Later edits to the template do not apply to sessions already assigned.'
+  'Assigning creates a session for that person and date. Changes to the template update this session automatically until you edit it or logging starts.'
 
 const selectClass =
   'w-full rounded-xl border border-line bg-ink px-3 py-2.5 text-sm'
@@ -50,6 +50,7 @@ export function AssignWorkoutToDate({
       await onAssigned?.()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not assign workout')
+      throw err
     } finally {
       setSaving(false)
     }
@@ -101,7 +102,7 @@ export function AssignWorkoutToDate({
           <Button
             className="w-full sm:w-auto"
             disabled={!canAssign || saving}
-            onClick={() => void assign()}
+            onClick={() => assign()}
           >
             {saving ? 'Assigning…' : 'Assign'}
           </Button>

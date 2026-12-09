@@ -35,12 +35,12 @@ export function AddMovementSlot({
   // started a slow add is visibly acknowledged instead of looking ignored.
   const [pending, setPending] = useState<string | null>(null)
   const mounted = useRef(true)
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mounted.current = true
+    return () => {
       mounted.current = false
-    },
-    [],
-  )
+    }
+  }, [])
 
   const runPending = async (key: string, action: () => void | Promise<void>) => {
     if (pending) return
@@ -112,7 +112,7 @@ export function AddMovementSlot({
   const submitCreate = () => {
     if (!draftName) return
     if (!draftCategory || !draftEquipment) return
-    void runPending('create', () =>
+    return runPending('create', () =>
       onCreate(draftName, draftCategory as ExerciseCategory, draftEquipment as Equipment),
     )
   }
@@ -166,10 +166,8 @@ export function AddMovementSlot({
             type="button"
             className="gap-2"
             disabled={!canSave}
-            aria-busy={saving}
             onClick={submitCreate}
           >
-            {saving ? <SpinnerIcon /> : null}
             {saving ? 'Adding…' : 'Add movement'}
           </Button>
           <Button

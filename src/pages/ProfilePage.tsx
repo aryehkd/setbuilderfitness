@@ -67,6 +67,7 @@ export function ProfilePage() {
       setSaved(true)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not save profile')
+      throw err
     } finally {
       setSaving(false)
     }
@@ -117,7 +118,7 @@ export function ProfilePage() {
                 !draft.email.includes('@') ||
                 !/^#[0-9a-f]{6}$/i.test(draft.accentColor)
               }
-              onClick={() => void save()}
+              onClick={() => save()}
             >
               {saving ? 'Saving…' : 'Save profile'}
             </Button>
@@ -169,8 +170,7 @@ export function ProfilePage() {
           disabled={resetting}
           question="Delete all of your account data? This cannot be undone."
           confirmLabel={resetting ? 'Deleting…' : 'Yes, delete everything'}
-          onConfirm={() => {
-            void (async () => {
+          onConfirm={async () => {
               setResetting(true)
               setResetError(null)
               try {
@@ -182,14 +182,14 @@ export function ProfilePage() {
               } catch (err) {
                 setResetError(err instanceof Error ? err.message : 'Could not reset account')
                 setResetting(false)
+                throw err
               }
-            })()
           }}
         >
           Delete all account data
         </ConfirmButton>
       </Card>
-      <Button variant="ghost" className="w-full sm:w-auto" onClick={() => void logout()}>
+      <Button variant="ghost" className="w-full sm:w-auto" onClick={() => logout()}>
         Log out
       </Button>
     </div>

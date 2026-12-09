@@ -19,10 +19,11 @@ import {
   TextInput,
 } from '../components/ui.tsx'
 import { api } from '../lib/api.ts'
-import { materializeMovement, replaceCatalogMovement } from '../lib/movements.ts'
+import { materializeMovement, replaceCatalogMovement, variantIdFor } from '../lib/movements.ts'
 import type {
   Equipment,
   ExerciseCategory,
+  LoggingValueLabel,
   Movement,
   MovementPrescriptionDefaults,
   TrainerClient,
@@ -47,6 +48,8 @@ import {
 import { useMovementHistoryContext } from '../hooks/useMovementHistoryContext.ts'
 import { WorkoutPrescriptionPreview } from '../components/WorkoutPrescriptionPreview.tsx'
 import {
+  DurationInput,
+  LoadPrescriptionField,
   ModeToggle,
   SaveDefaultButton,
   TempoFields,
@@ -55,12 +58,16 @@ import {
   clearCompletedDefaultSaves,
   type SaveDefaultStatus,
 } from '../components/WorkoutEditorControls.tsx'
+import { MovementNameEditor, type MovementRenameResult } from '../components/MovementNameEditor.tsx'
 import {
   CATEGORIES,
   EQUIPMENT,
+  LOGGING_VALUE_LABELS,
   METHODS,
   allowsPerRepTempo,
   fallbackSetPrescription,
+  formatSupersetTag,
+  nextSupersetGroup,
   quantityLabel,
   quantityDefaultsForMethod,
   prescriptionDefaultsForMovement,
@@ -68,6 +75,8 @@ import {
   resizeSetPrescriptions,
   resizeTempoPerRep,
   showsRepsField,
+  supersetColor,
+  supersetLetter,
   tempoRepCount,
   toPrescribedExercise,
   placeInSupersetOrder,
@@ -90,6 +99,7 @@ function emptyExercise(movement: Movement): Partial<TemplateExercise> {
     methodTarget: defaults.methodTarget ?? null,
     category: defaults.category,
     loadPrescription: defaults.loadPrescription ?? null,
+    loggingValueLabel: defaults.loggingValueLabel ?? 'weight',
     tempoEccentric: defaults.tempo?.eccentric ?? null,
     tempoPauseBottom: defaults.tempo?.pauseBottom ?? null,
     tempoConcentric: defaults.tempo?.concentric ?? null,
@@ -118,6 +128,7 @@ function defaultsFromTemplateExercise(exercise: TemplateExercise): MovementPresc
     methodTarget: exercise.methodTarget,
     category: exercise.category,
     loadPrescription: exercise.loadPrescription,
+    loggingValueLabel: exercise.loggingValueLabel,
     tempo: {
       eccentric: exercise.tempoEccentric,
       pauseBottom: exercise.tempoPauseBottom,
@@ -136,21 +147,6 @@ function defaultsFromTemplateExercise(exercise: TemplateExercise): MovementPresc
 function supersetGroupKey(ex: TemplateExercise) {
   const key = ex.supersetGroup?.trim()
   return key || null
-}
-
-function nextSupersetGroup(exercises: TemplateExercise[]) {
-  const used = new Set(
-    exercises
-      .map((ex) => ex.supersetGroup?.trim())
-      .filter((key): key is string => Boolean(key)),
-  )
-  for (let i = 0; i < 26; i++) {
-    const letter = String.fromCharCode(65 + i)
-    if (!used.has(letter)) return letter
-  }
-  let n = 2
-  while (used.has(`A${n}`)) n += 1
-  return `A${n}`
 }
 
 function exerciseBlocks(exercises: TemplateExercise[]): TemplateExercise[][] {
@@ -747,15 +743,75 @@ export function TemplateEditorPage() {
   const patchExercise = (exerciseId: string, patch: Partial<TemplateExercise>, persist = false) => {
     if (!template) return
     noteWorkoutEdited()
-    noteExerciseEdited(exerciseId)
-    const nextExercises = (template.exercises ?? []).map((item) =>
-      item.id === exerciseId ? { ...item, ...patch } : item,
-    )
+    const target = (template.exercises ?? []).find((item) => item.id === exerciseId)
+    const restPatch: Partial<TemplateExercise> = {}
+    if ('restAfterSetSeconds' in patch) restPatch.restAfterSetSeconds = patch.restAfterSetSeconds
+    if ('restAfterExerciseSeconds' in patch) {
+      restPatch.restAfterExerciseSeconds = patch.restAfterExerciseSeconds
+    }
+    const targetGroup = target ? supersetGroupKey(target) : null
+    const syncRest = Boolean(targetGroup && Object.keys(restPatch).length > 0)
+
+    const changed: TemplateExercise[] = []
+    const nextExercises = (template.exercises ?? []).map((item) => {
+      if (item.id === exerciseId) {
+        noteExerciseEdited(item.id)
+        const next = { ...item, ...patch }
+        changed.push(next)
+        return next
+      }
+      if (syncRest && supersetGroupKey(item) === targetGroup) {
+        noteExerciseEdited(item.id)
+        const next = { ...item, ...restPatch }
+        changed.push(next)
+        return next
+      }
+      return item
+    })
     setTemplate({ ...template, exercises: nextExercises })
     if (persist) {
-      const next = nextExercises.find((item) => item.id === exerciseId)
-      if (next) void saveExercise(next)
+      for (const next of changed) void saveExercise(next)
     }
+  }
+
+  const catalogEquipmentFor = (ex: TemplateExercise): Equipment | null =>
+    movements.find((item) => item.id === ex.movementId)?.defaultEquipment ?? null
+
+  const renameExercise = (exerciseId: string, result: MovementRenameResult) => {
+    if (!template) return
+    const { previousId, movement, choice } = result
+    if (choice === 'update') {
+      setMovements((current) =>
+        replaceCatalogMovement(current, { id: previousId, sourceExerciseId: null }, movement),
+      )
+    } else {
+      setMovements((current) =>
+        current.some((item) => item.id === movement.id)
+          ? current
+          : [...current, movement].sort((a, b) => a.name.localeCompare(b.name)),
+      )
+    }
+    noteWorkoutEdited()
+    // "Update saved" changes every workout exercise that pointed at the same movement.
+    const changed: TemplateExercise[] = []
+    const nextExercises = (template.exercises ?? []).map((item) => {
+      const sameMovement =
+        item.id === exerciseId ||
+        (choice === 'update' &&
+          (item.movementId === previousId || item.movementId === movement.id))
+      if (!sameMovement) return item
+      noteExerciseEdited(item.id)
+      const next: TemplateExercise = {
+        ...item,
+        movementId: movement.id,
+        movementName: movement.name,
+        variantId: variantIdFor(movement, item.equipment ?? movement.defaultEquipment),
+      }
+      changed.push(next)
+      return next
+    })
+    setTemplate({ ...template, exercises: nextExercises })
+    for (const next of changed) void saveExercise(next)
   }
 
   const removeExercise = async (exerciseId: string) => {
@@ -948,7 +1004,7 @@ export function TemplateEditorPage() {
         <ConfirmButton
           className="w-full sm:w-auto"
           confirmLabel="Confirm delete"
-          onConfirm={() => void removeTemplate()}
+          onConfirm={() => removeTemplate()}
         >
           Delete
         </ConfirmButton>
@@ -1053,7 +1109,7 @@ export function TemplateEditorPage() {
                   <th className="w-36 px-3 py-3 font-medium">Summary</th>
                   <th className="w-72 px-3 py-3 font-medium">Load</th>
                   <th className="w-32 px-3 py-3 font-medium">Tempo</th>
-                  <th className="w-28 px-3 py-3 font-medium">Rest (s)</th>
+                  <th className="w-28 px-3 py-3 font-medium">Rest</th>
                   <th className="min-w-56 px-3 py-3 font-medium">Notes</th>
                   <th className="w-24 px-3 py-3 font-medium">
                     <span className="sr-only">Actions</span>
@@ -1110,7 +1166,14 @@ export function TemplateEditorPage() {
                             finishExerciseDrop({ kind: 'row', exerciseId: ex.id })
                           }}
                         >
-                          <td className="px-3 py-2">
+                          <td
+                            className={`px-3 py-2 ${displayGroup ? 'border-l-4' : ''}`}
+                            style={
+                              displayGroup
+                                ? { borderLeftColor: supersetColor(displayGroup) }
+                                : undefined
+                            }
+                          >
                             <div className="flex items-center gap-2">
                               <button
                                 type="button"
@@ -1136,9 +1199,16 @@ export function TemplateEditorPage() {
                               >
                                 ⋮⋮
                               </button>
-                              <span className={`font-medium ${previewed ? 'text-lime' : ''}`}>
+                              <span
+                                className={`font-medium ${previewed ? 'text-lime' : ''}`}
+                                style={
+                                  displayGroup && !previewed
+                                    ? { color: supersetColor(displayGroup) }
+                                    : undefined
+                                }
+                              >
                                 {displayGroup
-                                  ? `${displayGroup}${displayOrder ?? offset + 1}`
+                                  ? formatSupersetTag(displayGroup, displayOrder ?? offset + 1)
                                   : blockIndex + 1}
                               </span>
                             </div>
@@ -1199,28 +1269,32 @@ export function TemplateEditorPage() {
                             </button>
                           </td>
                           <td className="px-3 py-2">
-                            <NumericTextInput
-                              value={ex.restAfterSetSeconds ?? ''}
-                              placeholder="—"
-                              onChange={(e) =>
-                                patchExercise(ex.id, {
-                                  restAfterSetSeconds: e.target.value
-                                    ? Number(e.target.value)
-                                    : null,
-                                })
-                              }
-                              onBlur={(e) =>
-                                patchExercise(
-                                  ex.id,
-                                  {
+                            {!group || offset === 0 ? (
+                              <NumericTextInput
+                                value={ex.restAfterSetSeconds ?? ''}
+                                placeholder="—"
+                                onChange={(e) =>
+                                  patchExercise(ex.id, {
                                     restAfterSetSeconds: e.target.value
                                       ? Number(e.target.value)
                                       : null,
-                                  },
-                                  true,
-                                )
-                              }
-                            />
+                                  })
+                                }
+                                onBlur={(e) =>
+                                  patchExercise(
+                                    ex.id,
+                                    {
+                                      restAfterSetSeconds: e.target.value
+                                        ? Number(e.target.value)
+                                        : null,
+                                    },
+                                    true,
+                                  )
+                                }
+                              />
+                            ) : (
+                              <span className="text-muted">—</span>
+                            )}
                           </td>
                           <td className="px-3 py-2">
                             <TextInput
@@ -1254,7 +1328,15 @@ export function TemplateEditorPage() {
                         </tr>
                         {expanded ? (
                           <tr className="border-t border-line bg-ink/25">
-                            <td colSpan={8} className="p-3 sm:p-4">
+                            <td
+                              colSpan={8}
+                              className={`p-3 sm:p-4 ${displayGroup ? 'border-l-4' : ''}`}
+                              style={
+                                displayGroup
+                                  ? { borderLeftColor: supersetColor(displayGroup) }
+                                  : undefined
+                              }
+                            >
                               <ExerciseCard
                                 exercise={ex}
                                 index={blockStart + offset}
@@ -1270,6 +1352,10 @@ export function TemplateEditorPage() {
                                 onSaveDefault={() => void saveMovementDefault(ex)}
                                 saveDefaultStatus={defaultSaveStatus[ex.id] ?? 'idle'}
                                 onRemove={() => void removeExercise(ex.id)}
+                                restDisabled={Boolean(group && offset > 0)}
+                                restValue={group ? block[0]! : undefined}
+                                movementDefaultEquipment={catalogEquipmentFor(ex)}
+                                onMovementRenamed={(result) => renameExercise(ex.id, result)}
                               />
                             </td>
                           </tr>
@@ -1348,7 +1434,7 @@ export function TemplateEditorPage() {
                 className="text-xs"
                 disabled={!canMoveUp}
                 aria-label={group ? 'Move superset up' : 'Move movement up'}
-                onClick={() => void moveBlock(blockIndex, -1)}
+                onClick={() => moveBlock(blockIndex, -1)}
               >
                 Move up
               </Button>
@@ -1358,7 +1444,7 @@ export function TemplateEditorPage() {
                 className="text-xs"
                 disabled={!canMoveDown}
                 aria-label={group ? 'Move superset down' : 'Move movement down'}
-                onClick={() => void moveBlock(blockIndex, 1)}
+                onClick={() => moveBlock(blockIndex, 1)}
               >
                 Move down
               </Button>
@@ -1417,6 +1503,10 @@ export function TemplateEditorPage() {
                 onSaveDefault={() => void saveMovementDefault(ex)}
                 saveDefaultStatus={defaultSaveStatus[ex.id] ?? 'idle'}
                 onRemove={() => void removeExercise(ex.id)}
+                restDisabled={Boolean(group && offset > 0)}
+                restValue={group ? block[0]! : undefined}
+                movementDefaultEquipment={catalogEquipmentFor(ex)}
+                onMovementRenamed={(result) => renameExercise(ex.id, result)}
               />
               {group &&
                 renderSlot(
@@ -1432,9 +1522,15 @@ export function TemplateEditorPage() {
           return (
             <Fragment key={group ? `superset-${group}` : block[0]!.id}>
               {group ? (
-                <section className="space-y-3 rounded-2xl border border-line p-3 sm:p-4">
+                <section
+                  className="space-y-3 rounded-2xl border border-line border-l-4 p-3 sm:p-4"
+                  style={{ borderLeftColor: supersetColor(group) }}
+                >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <p className="text-xs font-medium uppercase tracking-wide text-muted">
+                    <p
+                      className="text-xs font-medium uppercase tracking-wide"
+                      style={{ color: supersetColor(group) }}
+                    >
                       Superset {group}
                     </p>
                     <div className="flex flex-wrap gap-2">{reorderButtons}</div>
@@ -1472,6 +1568,11 @@ function ExerciseCard({
   onSaveDefault,
   saveDefaultStatus = 'idle',
   onRemove,
+  restDisabled = false,
+  restValue,
+  movements,
+  movementDefaultEquipment = null,
+  onMovementRenamed,
 }: {
   exercise: TemplateExercise
   index: number
@@ -1480,6 +1581,12 @@ function ExerciseCard({
   groupSize: number
   reorderControls: ReactNode
   historyContext?: ReactNode
+  restDisabled?: boolean
+  restValue?: Pick<TemplateExercise, 'restAfterSetSeconds' | 'restAfterExerciseSeconds'>
+  movements?: Movement[]
+  /** Library default equipment for the movement, used by "Add as new movement". */
+  movementDefaultEquipment?: Equipment | null
+  onMovementRenamed?: (result: MovementRenameResult) => void
   onPatch: (id: string, patch: Partial<TemplateExercise>, persist?: boolean) => void
   onAssignSuperset: (group: string | null) => void | Promise<void>
   onSupersetOrder: (order: number) => void
@@ -1597,9 +1704,20 @@ function ExerciseCard({
         <div className="min-w-0">
           <div className="font-semibold">
             {ex.supersetGroup
-              ? `${ex.supersetGroup}${ex.supersetOrder ?? index + 1} · `
+              ? `${formatSupersetTag(ex.supersetGroup, ex.supersetOrder ?? index + 1)} · `
               : ''}
-            {ex.movementName}
+            {onMovementRenamed ? (
+              <MovementNameEditor
+                movementId={ex.movementId}
+                name={ex.movementName ?? ''}
+                category={ex.category ?? 'accessory'}
+                equipment={ex.equipment ?? movementDefaultEquipment}
+                mode="update-or-add"
+                onRenamed={onMovementRenamed}
+              />
+            ) : (
+              ex.movementName
+            )}
           </div>
           <div className="text-xs uppercase text-muted">
             {CATEGORIES.find((c) => c.value === ex.category)?.label ?? 'Accessory'}
@@ -1614,7 +1732,7 @@ function ExerciseCard({
           </ConfirmButton>
         </div>
       </div>
-      <div className="grid gap-3 sm:grid-cols-2">
+      <div className="grid gap-3 sm:grid-cols-3">
         <Field label="Category">
           <select
             className="w-full rounded-xl border border-line bg-ink px-3 py-2.5 text-sm"
@@ -1639,6 +1757,25 @@ function ExerciseCard({
             {METHODS.map((m) => (
               <option key={m.value} value={m.value}>
                 {m.label}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Field label="Logging value">
+          <select
+            className="w-full rounded-xl border border-line bg-ink px-3 py-2.5 text-sm"
+            value={ex.loggingValueLabel}
+            onChange={(e) =>
+              onPatch(
+                ex.id,
+                { loggingValueLabel: e.target.value as LoggingValueLabel },
+                true,
+              )
+            }
+          >
+            {LOGGING_VALUE_LABELS.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
               </option>
             ))}
           </select>
@@ -1721,7 +1858,19 @@ function ExerciseCard({
             </Field>
           </>
         )}
-        {showReps && !ex.perSetEnabled && !isRange && (
+        {showReps && !ex.perSetEnabled && !isRange && ex.method === 'timed' && (
+          <Field label="Duration">
+            <DurationInput
+              key={ex.method}
+              label="Duration"
+              preferenceKey={`${ex.id}:duration`}
+              value={ex.repsMin}
+              onChange={(seconds) => patchReps({ repsMin: seconds ?? 0, repsMax: null })}
+              onBlur={(seconds) => patchReps({ repsMin: seconds ?? 0, repsMax: null }, true)}
+            />
+          </Field>
+        )}
+        {showReps && !ex.perSetEnabled && !isRange && ex.method !== 'timed' && (
           <Field label={quantityLabel(ex.method)}>
             <NumericTextInput
               key={ex.method}
@@ -1731,100 +1880,226 @@ function ExerciseCard({
             />
           </Field>
         )}
-        {showReps && (
-          <div className="space-y-1.5">
-            <span className="flex items-center gap-1.5 text-xs font-medium uppercase tracking-wide text-muted">
-              Customize Sets
-              <InfoTip label="Customize reps and prescription per set" align="right">
-                Customize reps and prescription per set
-              </InfoTip>
-            </span>
-            <Toggle value={ex.perSetEnabled} onChange={setPerSetEnabled} />
-          </div>
+        {!ex.perSetEnabled && ex.method === 'rpe' && (
+          <>
+            <Field label="Target RPE">
+              <TextInput
+                key="rpe-target"
+                inputMode="decimal"
+                placeholder="8"
+                value={ex.methodTarget ?? ''}
+                onChange={(e) => {
+                  const raw = e.target.value.trim()
+                  onPatch(ex.id, { methodTarget: raw === '' ? null : Number(raw) })
+                }}
+                onBlur={(e) => {
+                  const raw = e.target.value.trim()
+                  onPatch(ex.id, { methodTarget: raw === '' ? null : Number(raw) }, true)
+                }}
+              />
+            </Field>
+            <Field label="Reps">
+              <NumericTextInput
+                key="rpe-reps"
+                value={ex.repsMin}
+                onChange={(e) => patchReps({ repsMin: Number(e.target.value), repsMax: null })}
+                onBlur={(e) => patchReps({ repsMin: Number(e.target.value), repsMax: null }, true)}
+              />
+            </Field>
+          </>
         )}
+        <div className="space-y-1.5">
+          <span className="flex items-center gap-1.5 text-xs font-medium uppercase tracking-wide text-muted">
+            Customize Sets
+            <InfoTip label="Customize method, reps, and load per set" align="right">
+              Customize method, reps, and load per set
+            </InfoTip>
+          </span>
+          <Toggle value={ex.perSetEnabled} onChange={setPerSetEnabled} />
+        </div>
       </div>
-      {showReps && ex.perSetEnabled && (
+      {ex.perSetEnabled && (
         <div className="space-y-3 rounded-xl border border-line p-3">
           <p className="text-xs font-medium uppercase tracking-wide text-muted">Each set</p>
           {resizeSetPrescriptions(
             ex.setPrescriptions,
             ex.setCount,
             fallbackSetPrescription(ex),
-          ).map((set, setIndex) => (
-            <div
-              key={setIndex}
-              className={`grid grid-cols-2 items-end gap-3 ${
-                isRange ? 'sm:grid-cols-[auto_1fr_1fr_1fr]' : 'sm:grid-cols-[auto_1fr_1fr]'
-              }`}
-            >
-              <span className="col-span-2 text-xs text-muted sm:col-span-1 sm:pb-2.5">
-                Set {setIndex + 1}
-              </span>
-              <Field label={isRange ? 'Min reps' : quantityLabel(ex.method)}>
-                <NumericTextInput
-                  key={`${ex.method}-${setIndex}-min`}
-                  value={set.repsMin}
-                  onChange={(e) =>
-                    patchSetPrescription(setIndex, { repsMin: Number(e.target.value) })
+          ).map((set, setIndex) => {
+            const setMethod = set.method ?? ex.method
+            const setIsRange = setMethod === 'reps_range'
+            const setShowReps = showsRepsField(setMethod)
+            return (
+              <div
+                key={setIndex}
+                className="space-y-2 rounded-lg border border-line/60 bg-ink-2/40 p-2.5"
+              >
+                <div className="grid grid-cols-2 items-end gap-2 sm:grid-cols-[auto_1fr_1fr_1fr]">
+                  <span className="col-span-2 text-xs font-medium text-muted sm:col-span-1 sm:pb-2.5">
+                    Set {setIndex + 1}
+                  </span>
+                  <Field label="Method">
+                    <Select
+                      value={setMethod}
+                      onChange={(e) => {
+                        const nextMethod = e.target.value as SetMethod
+                        const defaults = quantityDefaultsForMethod(nextMethod)
+                        patchSetPrescription(
+                          setIndex,
+                          {
+                            method: nextMethod,
+                            repsMin:
+                              nextMethod === 'timed' || nextMethod === 'reps_range'
+                                ? defaults.repsMin
+                                : set.repsMin,
+                            repsMax:
+                              nextMethod === 'reps_range'
+                                ? (set.repsMax ?? defaults.repsMax)
+                                : null,
+                            methodTarget:
+                              nextMethod === 'rpe' ? (set.methodTarget ?? ex.methodTarget ?? 8) : null,
+                          },
+                          true,
+                        )
+                      }}
+                    >
+                      {METHODS.map((m) => (
+                        <option key={m.value} value={m.value}>
+                          {m.label}
+                        </option>
+                      ))}
+                    </Select>
+                  </Field>
+                  {setMethod === 'timed' && (
+                    <Field label="Duration">
+                      <DurationInput
+                        key={`${setMethod}-${setIndex}-min`}
+                        label={`Set ${setIndex + 1} duration`}
+                        preferenceKey={`${ex.id}:set:${setIndex}:duration`}
+                        value={set.repsMin}
+                        onChange={(seconds) =>
+                          patchSetPrescription(setIndex, { repsMin: seconds ?? 0 })
+                        }
+                        onBlur={(seconds) =>
+                          patchSetPrescription(setIndex, { repsMin: seconds ?? 0 }, true)
+                        }
+                      />
+                    </Field>
+                  )}
+                  {setMethod === 'rpe' && (
+                    <>
+                      <Field label="Target RPE">
+                        <TextInput
+                          key={`rpe-target-${setIndex}`}
+                          inputMode="decimal"
+                          placeholder="8"
+                          value={set.methodTarget ?? ''}
+                          onChange={(e) => {
+                            const raw = e.target.value.trim()
+                            patchSetPrescription(setIndex, {
+                              methodTarget: raw === '' ? null : Number(raw),
+                            })
+                          }}
+                          onBlur={(e) => {
+                            const raw = e.target.value.trim()
+                            patchSetPrescription(
+                              setIndex,
+                              { methodTarget: raw === '' ? null : Number(raw) },
+                              true,
+                            )
+                          }}
+                        />
+                      </Field>
+                      <Field label="Reps">
+                        <NumericTextInput
+                          key={`rpe-reps-${setIndex}`}
+                          value={set.repsMin}
+                          onChange={(e) =>
+                            patchSetPrescription(setIndex, { repsMin: Number(e.target.value) })
+                          }
+                          onBlur={(e) =>
+                            patchSetPrescription(
+                              setIndex,
+                              { repsMin: Number(e.target.value) },
+                              true,
+                            )
+                          }
+                        />
+                      </Field>
+                    </>
+                  )}
+                  {setShowReps && setMethod !== 'timed' && (
+                    <Field label={setIsRange ? 'Min reps' : quantityLabel(setMethod)}>
+                      <NumericTextInput
+                        key={`${setMethod}-${setIndex}-min`}
+                        value={set.repsMin}
+                        onChange={(e) =>
+                          patchSetPrescription(setIndex, { repsMin: Number(e.target.value) })
+                        }
+                        onBlur={(e) =>
+                          patchSetPrescription(
+                            setIndex,
+                            { repsMin: Number(e.target.value) },
+                            true,
+                          )
+                        }
+                      />
+                    </Field>
+                  )}
+                  {setIsRange && (
+                    <Field label="Max reps">
+                      <NumericTextInput
+                        key={`${setMethod}-${setIndex}-max`}
+                        value={set.repsMax ?? ''}
+                        onChange={(e) =>
+                          patchSetPrescription(setIndex, {
+                            repsMax: e.target.value ? Number(e.target.value) : null,
+                          })
+                        }
+                        onBlur={(e) =>
+                          patchSetPrescription(
+                            setIndex,
+                            { repsMax: e.target.value ? Number(e.target.value) : null },
+                            true,
+                          )
+                        }
+                      />
+                    </Field>
+                  )}
+                </div>
+                <LoadPrescriptionField
+                  compact
+                  label="Prescribed load"
+                  loadPrescription={set.loadPrescription}
+                  loadConfig={set.loadConfig}
+                  movementId={ex.movementId}
+                  movements={movements}
+                  onChange={({ loadPrescription, loadConfig }) =>
+                    patchSetPrescription(setIndex, { loadPrescription, loadConfig })
                   }
-                  onBlur={(e) =>
-                    patchSetPrescription(setIndex, { repsMin: Number(e.target.value) }, true)
+                  onBlur={({ loadPrescription, loadConfig }) =>
+                    patchSetPrescription(setIndex, { loadPrescription, loadConfig }, true)
                   }
                 />
-              </Field>
-              {isRange && (
-                <Field label="Max reps">
-                  <NumericTextInput
-                    key={`${ex.method}-${setIndex}-max`}
-                    value={set.repsMax ?? ''}
-                    onChange={(e) =>
-                      patchSetPrescription(setIndex, {
-                        repsMax: e.target.value ? Number(e.target.value) : null,
-                      })
-                    }
-                    onBlur={(e) =>
-                      patchSetPrescription(
-                        setIndex,
-                        { repsMax: e.target.value ? Number(e.target.value) : null },
-                        true,
-                      )
-                    }
-                  />
-                </Field>
-              )}
-              <div className={isRange ? 'col-span-2 sm:col-span-1' : ''}>
-                <Field label="Prescribed load">
-                  <TextInput
-                    value={set.loadPrescription ?? ''}
-                    onChange={(e) =>
-                      patchSetPrescription(setIndex, {
-                        loadPrescription: e.target.value || null,
-                      })
-                    }
-                    onBlur={(e) =>
-                      patchSetPrescription(
-                        setIndex,
-                        { loadPrescription: e.target.value || null },
-                        true,
-                      )
-                    }
-                  />
-                </Field>
               </div>
-            </div>
-          ))}
+            )
+          })}
         </div>
       )}
       {!ex.perSetEnabled && (
-        <Field label="Prescribed load">
-          <TextInput
-            value={ex.loadPrescription ?? ''}
-            onChange={(e) => onPatch(ex.id, { loadPrescription: e.target.value || null })}
-            onBlur={(e) =>
-              onPatch(ex.id, { loadPrescription: e.target.value || null }, true)
-            }
-          />
-        </Field>
+        <LoadPrescriptionField
+          label="Prescribed load"
+          loadPrescription={ex.loadPrescription}
+          loadConfig={ex.loadConfig}
+          movementId={ex.movementId}
+          movements={movements}
+          onChange={({ loadPrescription, loadConfig }) =>
+            onPatch(ex.id, { loadPrescription, loadConfig })
+          }
+          onBlur={({ loadPrescription, loadConfig }) =>
+            onPatch(ex.id, { loadPrescription, loadConfig }, true)
+          }
+        />
       )}
       {historyContext}
       <div className="space-y-2">
@@ -1955,7 +2230,7 @@ function ExerciseCard({
               >
                 {supersetOrderOptions(groupSize, ex.supersetOrder).map((order) => (
                   <option key={order} value={order}>
-                    {order}
+                    {supersetLetter(order)}
                   </option>
                 ))}
               </Select>
@@ -1963,44 +2238,28 @@ function ExerciseCard({
           </div>
         )}
       </div>
-      <div className="grid gap-3 sm:grid-cols-2">
-        <Field label="Rest between sets">
-          <NumericTextInput
-            value={ex.restAfterSetSeconds ?? ''}
-            onChange={(e) =>
-              onPatch(ex.id, {
-                restAfterSetSeconds: e.target.value ? Number(e.target.value) : null,
-              })
-            }
-            onBlur={(e) =>
-              onPatch(
-                ex.id,
-                { restAfterSetSeconds: e.target.value ? Number(e.target.value) : null },
-                true,
-              )
-            }
-          />
-        </Field>
-        <Field label="Rest after movement">
-          <NumericTextInput
-            value={ex.restAfterExerciseSeconds ?? ''}
-            onChange={(e) =>
-              onPatch(ex.id, {
-                restAfterExerciseSeconds: e.target.value ? Number(e.target.value) : null,
-              })
-            }
-            onBlur={(e) =>
-              onPatch(
-                ex.id,
-                {
-                  restAfterExerciseSeconds: e.target.value ? Number(e.target.value) : null,
-                },
-                true,
-              )
-            }
-          />
-        </Field>
-      </div>
+      {!restDisabled ? (
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label="Rest between sets">
+            <DurationInput
+              label="Rest between sets"
+              preferenceKey={`${ex.id}:restSet`}
+              value={(restValue ?? ex).restAfterSetSeconds}
+              onChange={(seconds) => onPatch(ex.id, { restAfterSetSeconds: seconds })}
+              onBlur={(seconds) => onPatch(ex.id, { restAfterSetSeconds: seconds }, true)}
+            />
+          </Field>
+          <Field label="Rest after movement">
+            <DurationInput
+              label="Rest after movement"
+              preferenceKey={`${ex.id}:restAfter`}
+              value={(restValue ?? ex).restAfterExerciseSeconds}
+              onChange={(seconds) => onPatch(ex.id, { restAfterExerciseSeconds: seconds })}
+              onBlur={(seconds) => onPatch(ex.id, { restAfterExerciseSeconds: seconds }, true)}
+            />
+          </Field>
+        </div>
+      ) : null}
       <Field label="YouTube link">
         <TextInput
           value={ex.youtubeUrl ?? ''}

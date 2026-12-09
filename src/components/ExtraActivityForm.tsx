@@ -34,6 +34,7 @@ export function ExtraActivityForm({ onLogged }: { onLogged?: () => void | Promis
       await onLogged?.()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not log activity')
+      throw err
     } finally {
       setSaving(false)
     }
@@ -73,7 +74,7 @@ export function ExtraActivityForm({ onLogged }: { onLogged?: () => void | Promis
       <Button
         className="w-full sm:w-auto"
         disabled={!canSubmit || saving}
-        onClick={() => void logActivity()}
+        onClick={() => logActivity()}
       >
         {saving ? 'Logging…' : 'Log activity'}
       </Button>

@@ -57,6 +57,7 @@ type ExerciseCopyRow = {
   method_target: unknown
   category: string | null
   load_prescription: string | null
+  logging_value_label: string | null
   tempo_eccentric: unknown
   tempo_pause_bottom: unknown
   tempo_concentric: unknown
@@ -140,6 +141,10 @@ function mapExercise(row: ExerciseCopyRow): TemplateExercise {
     methodTarget: asNumber(row.method_target),
     category: row.category as TemplateExercise['category'],
     loadPrescription: row.load_prescription,
+    loggingValueLabel:
+      row.logging_value_label === 'distance' || row.logging_value_label === 'height'
+        ? row.logging_value_label
+        : 'weight',
     tempoEccentric: asNumber(row.tempo_eccentric),
     tempoPauseBottom: asNumber(row.tempo_pause_bottom),
     tempoConcentric: asNumber(row.tempo_concentric),
@@ -185,6 +190,7 @@ function mapProgramSession(row: ProgramSessionRow): ProgramSession {
       warmup: warmupToText(prescription.warmup),
       exercises: prescription.exercises ?? [],
     },
+    matchesTemplate: (row as ProgramSessionRow & { matches_template?: boolean }).matches_template ?? true,
     versionHistory: parseVersionHistory(row.version_history),
   }
 }
@@ -516,7 +522,7 @@ async function copyTemplateToTrainer(
       INSERT INTO template_exercises (
         template_id, sort_order, movement_id, variant_id, equipment,
         set_count, reps_min, reps_max, per_set_enabled, set_prescriptions,
-        method, method_target, category, load_prescription,
+        method, method_target, category, load_prescription, logging_value_label,
         tempo_eccentric, tempo_pause_bottom, tempo_concentric, tempo_pause_top,
         tempo_mode, tempo_per_rep,
         rest_after_set_seconds, rest_after_exercise_seconds,
@@ -526,7 +532,8 @@ async function copyTemplateToTrainer(
         ${row!.id}, ${exercise.sort_order}, ${movementId}, ${variantId}, ${exercise.equipment},
         ${exercise.set_count}, ${exercise.reps_min}, ${exercise.reps_max}, ${exercise.per_set_enabled},
         CAST(${JSON.stringify(exercise.set_prescriptions ?? [])} AS jsonb),
-        ${exercise.method}, ${exercise.method_target}, ${exercise.category}, ${exercise.load_prescription},
+        ${exercise.method}, ${exercise.method_target}, ${exercise.category},
+        ${exercise.load_prescription}, ${exercise.logging_value_label ?? 'weight'},
         ${exercise.tempo_eccentric}, ${exercise.tempo_pause_bottom}, ${exercise.tempo_concentric},
         ${exercise.tempo_pause_top}, ${exercise.tempo_mode ?? 'default'},
         CAST(${JSON.stringify(exercise.tempo_per_rep ?? [])} AS jsonb),

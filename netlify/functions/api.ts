@@ -24,13 +24,17 @@ import {
   handleDevReset,
   handleExerciseHistory,
   handleExerciseHistoryBatch,
+  handleGetOneRms,
   handleGetAssignedTrainer,
   handleGetMe,
   handleGetProgram,
+  handleGetProgramInstance,
   handleGetProgramSession,
   handleGetSession,
+  handleSessionResultHistory,
   handleGetTemplate,
   handleListPrograms,
+  handleListProgramInstances,
   handleListSessions,
   handleListTemplates,
   handleLoggedMovements,
@@ -40,6 +44,7 @@ import {
   handleOnboarding,
   handleResetAccount,
   handlePastWorkouts,
+  handleRenameMovement,
   handleReorderExercises,
   handleSaveMovementDefaults,
   handleTrainerClients,
@@ -96,6 +101,12 @@ export default async (req: Request) => {
       if (req.method === 'DELETE') {
         return await handleDeleteMovementDefaults(loaded.ctx, movementDefaults[1]!)
       }
+    }
+    const movementRename = path.match(/^\/api\/movements\/([^/]+)$/)
+    if (movementRename && req.method === 'PUT') {
+      const loaded = await loadContext(req)
+      if (!loaded.ok) return loaded.response
+      return await handleRenameMovement(loaded.ctx, movementRename[1]!, req)
     }
 
     const loaded = await loadContext(req)
@@ -193,6 +204,13 @@ export default async (req: Request) => {
     if (path === '/api/programs' && req.method === 'POST') {
       return await handleCreateProgram(ctx, req)
     }
+    if (path === '/api/program-instances' && req.method === 'GET') {
+      return await handleListProgramInstances(ctx, req)
+    }
+    const programInstanceMatch = path.match(/^\/api\/program-instances\/([^/]+)$/)
+    if (programInstanceMatch && req.method === 'GET') {
+      return await handleGetProgramInstance(ctx, programInstanceMatch[1]!)
+    }
     const programShare = path.match(/^\/api\/programs\/([^/]+)\/share$/)
     if (programShare && req.method === 'POST') {
       return await handleShareProgram(ctx, programShare[1]!, req)
@@ -236,6 +254,11 @@ export default async (req: Request) => {
       return await handleAssignSession(ctx, req)
     }
 
+    const sessionResultHistory = path.match(/^\/api\/sessions\/([^/]+)\/result-history$/)
+    if (sessionResultHistory && req.method === 'GET') {
+      return await handleSessionResultHistory(ctx, sessionResultHistory[1]!)
+    }
+
     const sessionMatch = path.match(/^\/api\/sessions\/([^/]+)(?:\/(logs))?$/)
     if (sessionMatch) {
       const id = sessionMatch[1]!
@@ -258,6 +281,9 @@ export default async (req: Request) => {
     }
     if (path === '/api/exercise-history/batch' && req.method === 'GET') {
       return await handleExerciseHistoryBatch(ctx, req)
+    }
+    if (path === '/api/one-rms' && req.method === 'GET') {
+      return await handleGetOneRms(ctx, req)
     }
     if (path === '/api/logged-movements' && req.method === 'GET') {
       return await handleLoggedMovements(ctx, req)

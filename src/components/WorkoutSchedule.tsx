@@ -100,6 +100,7 @@ function ExtraActivityEditor({
       await onSaved()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not update activity')
+      throw err
     } finally {
       setSaving(false)
     }
@@ -137,7 +138,7 @@ function ExtraActivityEditor({
         </Button>
         <Button
           disabled={saving || !Number.isFinite(durationMinutes) || durationMinutes <= 0 || !loggedOn}
-          onClick={() => void save()}
+          onClick={() => save()}
         >
           {saving ? 'Saving…' : 'Save activity'}
         </Button>
@@ -191,6 +192,7 @@ function AssignToDayForm({
       await onAssigned()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not assign workout')
+      throw err
     } finally {
       setSaving(false)
     }
@@ -217,7 +219,7 @@ function AssignToDayForm({
       </div>
       {error ? <p className="text-sm text-red-300">{error}</p> : null}
       <div className="flex flex-wrap gap-2">
-        <Button disabled={saving || !personId || !templateId} onClick={() => void assign()}>
+        <Button disabled={saving || !personId || !templateId} onClick={() => assign()}>
           {saving ? 'Adding…' : 'Add workout'}
         </Button>
         <Button variant="ghost" onClick={onCancel}>

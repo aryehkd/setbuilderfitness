@@ -1,5 +1,14 @@
-import type { Movement } from '../../shared/types.ts'
+import type { Equipment, Movement } from '../../shared/types.ts'
 import { api } from './api.ts'
+
+/** Picks the variant that matches the exercise's equipment, falling back to the first. */
+export function variantIdFor(movement: Movement, equipment: Equipment | null | undefined) {
+  return (
+    movement.variants.find((variant) => variant.equipment === equipment)?.id ??
+    movement.variants[0]?.id ??
+    null
+  )
+}
 
 export function movementNeedsMaterializing(movement: Movement) {
   return movement.id.startsWith('shared:')

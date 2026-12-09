@@ -18,6 +18,7 @@ type HistoryExercise = {
   method: string
   methodTarget: number | null
   load: string
+  loggingValueLabel: string
   notes: string
   restSet: number | null
   restAfter: number | null
@@ -114,6 +115,7 @@ export function historyExerciseFromTemplate(ex: TemplateExercise, index: number)
     method: ex.method,
     methodTarget: ex.methodTarget,
     load: ex.loadPrescription?.trim() || '',
+    loggingValueLabel: ex.loggingValueLabel ?? 'weight',
     notes: ex.notes?.trim() || '',
     restSet: ex.restAfterSetSeconds,
     restAfter: ex.restAfterExerciseSeconds,
@@ -128,7 +130,9 @@ export function historyExerciseFromTemplate(ex: TemplateExercise, index: number)
       ex.tempoPerRep,
     ),
     superset: ex.supersetGroup?.trim()
-      ? `${ex.supersetGroup}${ex.supersetOrder ?? ''}`
+      ? `${ex.supersetGroup.trim()}${
+          ex.supersetOrder != null ? String.fromCharCode(96 + Math.max(1, ex.supersetOrder)) : ''
+        }`
       : '',
     index,
   }
@@ -147,12 +151,15 @@ export function historyExerciseFromPrescribed(
     method: ex.method,
     methodTarget: ex.methodTarget ?? null,
     load: ex.loadPrescription?.trim() || '',
+    loggingValueLabel: ex.loggingValueLabel ?? 'weight',
     notes: ex.notes?.trim() || '',
     restSet: ex.restAfterSetSeconds ?? null,
     restAfter: ex.restAfterExerciseSeconds ?? null,
     tempo: tempoLabel(ex.tempo, ex.tempoMode, ex.tempoPerRep),
     superset: ex.supersetGroup?.trim()
-      ? `${ex.supersetGroup}${ex.supersetOrder ?? ''}`
+      ? `${ex.supersetGroup.trim()}${
+          ex.supersetOrder != null ? String.fromCharCode(96 + Math.max(1, ex.supersetOrder)) : ''
+        }`
       : '',
     index,
   }
@@ -200,6 +207,9 @@ export function diffHistoryExercises(before: HistoryExercise[], after: HistoryEx
           ? `Changed load on ${name} to ${pair.after.load}`
           : `Removed load from ${name}`,
       )
+    }
+    if (pair.before.loggingValueLabel !== pair.after.loggingValueLabel) {
+      lines.push(`Changed logging value on ${name} to ${pair.after.loggingValueLabel}`)
     }
     if (pair.before.notes !== pair.after.notes) {
       if (!pair.before.notes && pair.after.notes) lines.push(`Added note to ${name}`)

@@ -8,6 +8,7 @@ import {
   setTarget,
 } from './PrescribedExerciseCard.tsx'
 import type { PrescribedExercise } from '../../shared/types.ts'
+import { loggingValueLabel } from './WorkoutEditorUtils.ts'
 
 function DisabledSetRows({ exercise }: { exercise: PrescribedExercise }) {
   return (
@@ -24,7 +25,7 @@ function DisabledSetRows({ exercise }: { exercise: PrescribedExercise }) {
             ) : null}
             <div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-2 opacity-60 sm:grid-cols-[auto_minmax(0,1fr)_minmax(0,1fr)]">
               <span className="text-xs text-muted">Set {setIndex + 1}</span>
-              <TextInput placeholder="Weight" disabled value="" readOnly />
+              <TextInput placeholder={loggingValueLabel(exercise)} disabled value="" readOnly />
               <TextInput
                 className="col-start-2 sm:col-start-auto"
                 placeholder={exercise.perSetEnabled ? (target ?? quantity) : quantity}
@@ -62,14 +63,18 @@ export function WorkoutPrescriptionPreview({
         <p className="text-muted">No movements yet.</p>
       ) : (
         groupBySuperset(exercises).map((block) => {
-          const cards = block.items.map(({ exercise: ex }, index) => (
-            <Fragment key={`${ex.movementId}-${block.group ?? 'single'}-${index}`}>
-              <PrescribedExerciseCard exercise={ex}>
-                {showSetRows ? <DisabledSetRows exercise={ex} /> : null}
-              </PrescribedExerciseCard>
-              <RestAfterMovement seconds={ex.restAfterExerciseSeconds} />
-            </Fragment>
-          ))
+          const cards = block.items.map(({ exercise: ex }, index) => {
+            const isLastInBlock = index === block.items.length - 1
+            const showRest = !block.group || isLastInBlock
+            return (
+              <Fragment key={`${ex.movementId}-${block.group ?? 'single'}-${index}`}>
+                <PrescribedExerciseCard exercise={ex} showRest={showRest}>
+                  {showSetRows ? <DisabledSetRows exercise={ex} /> : null}
+                </PrescribedExerciseCard>
+                {showRest ? <RestAfterMovement seconds={ex.restAfterExerciseSeconds} /> : null}
+              </Fragment>
+            )
+          })
           if (!block.group) {
             return <Fragment key={block.items[0]!.exercise.movementId}>{cards}</Fragment>
           }
