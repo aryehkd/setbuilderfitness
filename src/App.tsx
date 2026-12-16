@@ -17,6 +17,7 @@ import { SessionDetailPage } from './pages/SessionDetailPage.tsx'
 import { TemplateEditorPage } from './pages/TemplateEditorPage.tsx'
 import { TrainerHomePage } from './pages/TrainerHomePage.tsx'
 import { WorkoutListPage } from './pages/WorkoutListPage.tsx'
+import { ClientWorkoutListPage } from './pages/ClientWorkoutListPage.tsx'
 import { ProgramListPage } from './pages/ProgramListPage.tsx'
 import { ProgramEditorPage } from './pages/ProgramEditorPage.tsx'
 import { ProgramInstancePage } from './pages/ProgramInstancePage.tsx'
@@ -57,6 +58,12 @@ function Home() {
 function TrainerOnly({ children }: { children: ReactNode }) {
   const { me } = useAuth()
   if (me?.user.role !== 'trainer') return <Navigate to="/" replace />
+  return children
+}
+
+function ClientOnly({ children }: { children: ReactNode }) {
+  const { me } = useAuth()
+  if (me?.user.role !== 'client') return <Navigate to="/" replace />
   return children
 }
 
@@ -163,6 +170,22 @@ export default function App() {
             <TrainerOnly>
               <TemplateEditorPage />
             </TrainerOnly>
+          }
+        />
+        <Route
+          path="/my-workouts"
+          element={
+            <ClientOnly>
+              <ClientWorkoutListPage />
+            </ClientOnly>
+          }
+        />
+        <Route
+          path="/my-workouts/:id"
+          element={
+            <ClientOnly>
+              <TemplateEditorPage />
+            </ClientOnly>
           }
         />
         <Route

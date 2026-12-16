@@ -38,6 +38,8 @@ import { warmupToText } from '../../shared/types.ts'
 import { AddMovementSlot } from '../components/AddMovementSlot.tsx'
 import { AssignWorkoutToDate } from '../components/AssignWorkoutToDate.tsx'
 import { ShareWithTrainer } from '../components/ShareWithTrainer.tsx'
+import { ClientScheduleCard } from '../components/ClientScheduleCard.tsx'
+import { useAuth } from '../lib/auth.tsx'
 import { VersionHistory } from '../components/VersionHistory.tsx'
 import {
   ClientHistorySelector,
@@ -460,6 +462,10 @@ function reconcileTemplate(
 export function TemplateEditorPage() {
   const { id } = useParams()
   const navigate = useNavigate()
+  const { me } = useAuth()
+  // Clients edit the workouts they authored. Trainer-only tools (assigning to clients,
+  // sharing, saving movement defaults, and renaming or creating catalog movements) are hidden.
+  const isClientAuthor = me?.user.role === 'client'
   const [template, setTemplate] = useState<WorkoutTemplate | null>(null)
   const [movements, setMovements] = useState<Movement[]>([])
   const [clients, setClients] = useState<TrainerClient[]>([])
@@ -511,8 +517,8 @@ export function TemplateEditorPage() {
 
   useEffect(() => {
     void api<Movement[]>('/api/movements?q=').then(setMovements)
-    void api<TrainerClient[]>('/api/clients').then(setClients)
-  }, [])
+    if (!isClientAuthor) void api<TrainerClient[]>('/api/clients').then(setClients)
+  }, [isClientAuthor])
 
   useEffect(() => {
     const media = window.matchMedia('(min-width: 1024px)')
@@ -581,7 +587,7 @@ export function TemplateEditorPage() {
   const removeTemplate = async () => {
     if (!id) return
     await api(`/api/templates/${id}`, { method: 'DELETE' })
-    navigate('/workouts')
+    navigate(isClientAuthor ? '/my-workouts' : '/workouts')
   }
 
   const assignSuperset = async (exerciseId: string, group: string | null) => {
@@ -936,14 +942,20 @@ export function TemplateEditorPage() {
       onOpen={() => setOpenSlot(slot.key)}
       onCancel={() => setOpenSlot(null)}
       onSelect={(movement) => addExerciseAt(movement, slot)}
-      onCreate={(name, category, equipment) => createAndAdd(name, category, equipment, slot)}
+      onCreate={
+        isClientAuthor
+          ? undefined
+          : (name, category, equipment) => createAndAdd(name, category, equipment, slot)
+      }
     />
   )
 
   if (!template) return <p className="p-6 text-muted">Loading workout…</p>
 
   const warmup = warmupToText(template.warmup)
-  const assignBlock = (
+  const assignBlock = isClientAuthor ? (
+    <ClientScheduleCard templateId={template.id} />
+  ) : (
     <AssignWorkoutToDate
       clients={clients}
       clientId={assignClientId}
@@ -1000,7 +1012,7 @@ export function TemplateEditorPage() {
           onChange={changeView}
         />
         <span className="text-xs text-muted">{saving ? 'Saving…' : 'Saved'}</span>
-        <ShareWithTrainer path={`/api/templates/${template.id}/share`} />
+        {isClientAuthor ? null : <ShareWithTrainer path={`/api/templates/${template.id}/share`} />}
         <ConfirmButton
           className="w-full sm:w-auto"
           confirmLabel="Confirm delete"
@@ -1349,13 +1361,19 @@ export function TemplateEditorPage() {
                                   assignSuperset(ex.id, groupName)
                                 }
                                 onSupersetOrder={(order) => changeSupersetOrder(ex.id, order)}
-                                onSaveDefault={() => void saveMovementDefault(ex)}
+                                onSaveDefault={
+                                  isClientAuthor ? undefined : () => void saveMovementDefault(ex)
+                                }
                                 saveDefaultStatus={defaultSaveStatus[ex.id] ?? 'idle'}
                                 onRemove={() => void removeExercise(ex.id)}
                                 restDisabled={Boolean(group && offset > 0)}
                                 restValue={group ? block[0]! : undefined}
                                 movementDefaultEquipment={catalogEquipmentFor(ex)}
-                                onMovementRenamed={(result) => renameExercise(ex.id, result)}
+                                onMovementRenamed={
+                                  isClientAuthor
+                                    ? undefined
+                                    : (result) => renameExercise(ex.id, result)
+                                }
                               />
                             </td>
                           </tr>
@@ -1396,7 +1414,7 @@ export function TemplateEditorPage() {
   return (
     <div className="mx-auto max-w-5xl space-y-6 px-4 py-6 sm:px-6">
       {header}
-      {clientHistoryControls}
+      {isClientAuthor ? null : clientHistoryControls}
 
       <Card className="space-y-3">
         <h2 className="font-semibold">Workout / Warmup Notes</h2>
@@ -1487,26 +1505,32 @@ export function TemplateEditorPage() {
                   )
                 }
                 historyContext={
-                  <>
-                    {historyContextFor(ex)}
-                    {selectedClientName ? null : (
-                      <p className="text-xs text-muted">
-                        Select a client to view logged history for{' '}
-                        {ex.movementName || 'movement'}
-                      </p>
-                    )}
-                  </>
+                  isClientAuthor ? undefined : (
+                    <>
+                      {historyContextFor(ex)}
+                      {selectedClientName ? null : (
+                        <p className="text-xs text-muted">
+                          Select a client to view logged history for{' '}
+                          {ex.movementName || 'movement'}
+                        </p>
+                      )}
+                    </>
+                  )
                 }
                 onPatch={patchExercise}
                 onAssignSuperset={(groupName) => assignSuperset(ex.id, groupName)}
                 onSupersetOrder={(order) => changeSupersetOrder(ex.id, order)}
-                onSaveDefault={() => void saveMovementDefault(ex)}
+                onSaveDefault={
+                  isClientAuthor ? undefined : () => void saveMovementDefault(ex)
+                }
                 saveDefaultStatus={defaultSaveStatus[ex.id] ?? 'idle'}
                 onRemove={() => void removeExercise(ex.id)}
                 restDisabled={Boolean(group && offset > 0)}
                 restValue={group ? block[0]! : undefined}
                 movementDefaultEquipment={catalogEquipmentFor(ex)}
-                onMovementRenamed={(result) => renameExercise(ex.id, result)}
+                onMovementRenamed={
+                  isClientAuthor ? undefined : (result) => renameExercise(ex.id, result)
+                }
               />
               {group &&
                 renderSlot(
@@ -1590,7 +1614,8 @@ function ExerciseCard({
   onPatch: (id: string, patch: Partial<TemplateExercise>, persist?: boolean) => void
   onAssignSuperset: (group: string | null) => void | Promise<void>
   onSupersetOrder: (order: number) => void
-  onSaveDefault: () => void
+  /** Omit when the viewer cannot save movement defaults. */
+  onSaveDefault?: () => void
   saveDefaultStatus?: SaveDefaultStatus
   onRemove: () => void
 }) {
@@ -1726,7 +1751,9 @@ function ExerciseCard({
         </div>
         <div className="flex flex-wrap gap-2 sm:justify-end">
           {reorderControls}
-          <SaveDefaultButton status={saveDefaultStatus} onClick={onSaveDefault} />
+          {onSaveDefault ? (
+            <SaveDefaultButton status={saveDefaultStatus} onClick={onSaveDefault} />
+          ) : null}
           <ConfirmButton onConfirm={onRemove} question="Remove this movement?">
             Remove
           </ConfirmButton>

@@ -138,9 +138,8 @@ export const trainerMovementDefaults = pgTable(
 
 export const workoutTemplates = pgTable('workout_templates', {
   id: uuid('id').primaryKey().defaultRandom(),
-  trainerId: uuid('trainer_id')
-    .notNull()
-    .references(() => trainers.id, { onDelete: 'cascade' }),
+  trainerId: uuid('trainer_id').references(() => trainers.id, { onDelete: 'cascade' }),
+  ownerClientId: uuid('owner_client_id').references(() => clients.id, { onDelete: 'cascade' }),
   name: text('name').notNull(),
   notes: text('notes'),
   warmup: jsonb('warmup').notNull().default([]),
@@ -270,6 +269,7 @@ export const sessions = pgTable(
       onDelete: 'set null',
     }),
     matchesTemplate: boolean('matches_template').notNull().default(true),
+    clientAuthored: boolean('client_authored').notNull().default(false),
     name: text('name').notNull(),
     scheduledDate: date('scheduled_date').notNull(),
     status: text('status').notNull().default('assigned'),

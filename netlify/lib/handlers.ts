@@ -102,6 +102,7 @@ export async function loadContext(
   await ensureMovementCatalog(db)
   await ensureProgramTables(db)
   await ensureLibrarySharesTable(db)
+  await ensureClientAuthoredWorkoutColumns(db)
 
   const existing = await db.sql<AppUser>`
     SELECT id, email, name, role, bio, phone, location, website, timezone, accent_color, onboarding_completed_at
@@ -167,6 +168,7 @@ let trainerSelfClientsReady = false
 let movementCatalogReady = false
 let programTablesReady = false
 let librarySharesReady = false
+let clientAuthoredWorkoutColumnsReady = false
 
 async function ensureUserProfileColumns(db: Db) {
   if (userProfileColumnsReady) return
@@ -274,6 +276,24 @@ async function ensureProgramTables(db: Db) {
       ADD COLUMN IF NOT EXISTS rpe NUMERIC
   `
   programTablesReady = true
+}
+
+async function ensureClientAuthoredWorkoutColumns(db: Db) {
+  if (clientAuthoredWorkoutColumnsReady) return
+  await db.sql`ALTER TABLE workout_templates ALTER COLUMN trainer_id DROP NOT NULL`
+  await db.sql`
+    ALTER TABLE workout_templates
+      ADD COLUMN IF NOT EXISTS owner_client_id UUID REFERENCES clients(id) ON DELETE CASCADE
+  `
+  await db.sql`
+    CREATE INDEX IF NOT EXISTS workout_templates_owner_client_id_idx
+    ON workout_templates (owner_client_id)
+  `
+  await db.sql`
+    ALTER TABLE sessions
+      ADD COLUMN IF NOT EXISTS client_authored BOOLEAN NOT NULL DEFAULT FALSE
+  `
+  clientAuthoredWorkoutColumnsReady = true
 }
 
 async function ensureLibrarySharesTable(db: Db) {
@@ -781,6 +801,24 @@ function requireClient(ctx: AppContext) {
   return null
 }
 
+/** Workout templates are managed by their trainer, or by the client who authored them. */
+function requireTemplateOwner(ctx: AppContext) {
+  if (ctx.user.role === 'client') {
+    return ctx.client ? null : error('Client account required', 403)
+  }
+  return requireTrainer(ctx)
+}
+
+/**
+ * Ownership filter for workout templates. Use as
+ * `(trainer_id = ${o.trainerId} OR owner_client_id = ${o.clientId})`:
+ * the unused side is NULL, so it never matches.
+ */
+function templateOwner(ctx: AppContext): { trainerId: string | null; clientId: string | null } {
+  if (ctx.user.role === 'client') return { trainerId: null, clientId: ctx.client!.id }
+  return { trainerId: ctx.trainer!.id, clientId: null }
+}
+
 async function authorizedClient(ctx: AppContext, clientId: string | null) {
   if (ctx.client && (!clientId || clientId === ctx.client.id)) return ctx.client
   if (!ctx.trainer || !clientId) return null
@@ -1075,7 +1113,8 @@ export async function handleRenameMovement(
 }
 
 export async function handleMaterializeSharedMovement(ctx: AppContext, req: Request) {
-  const denied = requireTrainer(ctx)
+  // Only writes the shared catalog row (trainer_id NULL), so clients may add shared movements too.
+  const denied = requireTemplateOwner(ctx)
   if (denied) return denied
   const body = (await req.json()) as { sourceExerciseId?: string }
   const sourceExerciseId = body.sourceExerciseId?.trim()
@@ -1138,10 +1177,11 @@ export async function handleMaterializeSharedMovement(ctx: AppContext, req: Requ
 async function movementForTrainer(ctx: AppContext, movementId: string): Promise<Movement | null> {
   const movement = await movementWithVariants(ctx.db, movementId)
   if (!movement) return null
+  if (!ctx.trainer) return { ...movement, savedDefaults: null }
   const [saved] = await ctx.db.sql<{ defaults: unknown }>`
     SELECT defaults
     FROM trainer_movement_defaults
-    WHERE trainer_id = ${ctx.trainer!.id} AND movement_id = ${movementId}
+    WHERE trainer_id = ${ctx.trainer.id} AND movement_id = ${movementId}
   `
   return {
     ...movement,
@@ -1345,7 +1385,8 @@ export async function handleDeleteMovementDefaults(ctx: AppContext, movementId: 
 
 type TemplateRow = {
   id: string
-  trainer_id: string
+  trainer_id: string | null
+  owner_client_id: string | null
   name: string
   notes: string | null
   warmup: unknown
@@ -1425,6 +1466,7 @@ function mapTemplate(row: TemplateRow, exercises?: TemplateExercise[]): WorkoutT
   return {
     id: row.id,
     trainerId: row.trainer_id,
+    ownerClientId: row.owner_client_id,
     name: row.name,
     notes: row.notes,
     warmup: warmupToText(row.warmup),
@@ -1499,35 +1541,38 @@ async function loadExercises(db: Db, templateId: string) {
 }
 
 export async function handleListTemplates(ctx: AppContext) {
-  const denied = requireTrainer(ctx)
+  const denied = requireTemplateOwner(ctx)
   if (denied) return denied
+  const o = templateOwner(ctx)
   const rows = await ctx.db.sql<TemplateRow>`
     SELECT * FROM workout_templates
-    WHERE trainer_id = ${ctx.trainer!.id}
+    WHERE trainer_id = ${o.trainerId} OR owner_client_id = ${o.clientId}
     ORDER BY updated_at DESC
   `
   return json(rows.map((r) => mapTemplate(r)))
 }
 
 export async function handleCreateTemplate(ctx: AppContext, req: Request) {
-  const denied = requireTrainer(ctx)
+  const denied = requireTemplateOwner(ctx)
   if (denied) return denied
+  const o = templateOwner(ctx)
   const body = (await req.json()) as { name?: string }
   const name = body.name?.trim() || 'Untitled workout'
   const [row] = await ctx.db.sql<TemplateRow>`
-    INSERT INTO workout_templates (trainer_id, name)
-    VALUES (${ctx.trainer!.id}, ${name})
+    INSERT INTO workout_templates (trainer_id, owner_client_id, name)
+    VALUES (${o.trainerId}, ${o.clientId}, ${name})
     RETURNING *
   `
   return json(mapTemplate(row!, []), 201)
 }
 
 export async function handleGetTemplate(ctx: AppContext, id: string) {
-  const denied = requireTrainer(ctx)
+  const denied = requireTemplateOwner(ctx)
   if (denied) return denied
+  const o = templateOwner(ctx)
   const rows = await ctx.db.sql<TemplateRow>`
     SELECT * FROM workout_templates
-    WHERE id = ${id} AND trainer_id = ${ctx.trainer!.id}
+    WHERE id = ${id} AND (trainer_id = ${o.trainerId} OR owner_client_id = ${o.clientId})
   `
   if (!rows[0]) return error('Template not found', 404)
   const exercises = await loadExercises(ctx.db, id)
@@ -1535,8 +1580,9 @@ export async function handleGetTemplate(ctx: AppContext, id: string) {
 }
 
 export async function handleUpdateTemplate(ctx: AppContext, id: string, req: Request) {
-  const denied = requireTrainer(ctx)
+  const denied = requireTemplateOwner(ctx)
   if (denied) return denied
+  const o = templateOwner(ctx)
   const body = (await req.json()) as {
     name?: string
     notes?: string | null
@@ -1544,7 +1590,7 @@ export async function handleUpdateTemplate(ctx: AppContext, id: string, req: Req
   }
   const existing = await ctx.db.sql<TemplateRow>`
     SELECT * FROM workout_templates
-    WHERE id = ${id} AND trainer_id = ${ctx.trainer!.id}
+    WHERE id = ${id} AND (trainer_id = ${o.trainerId} OR owner_client_id = ${o.clientId})
   `
   if (!existing[0]) return error('Template not found', 404)
   const name = body.name?.trim() ?? existing[0].name
@@ -1574,7 +1620,7 @@ export async function handleUpdateTemplate(ctx: AppContext, id: string, req: Req
   )
   const refreshed = await ctx.db.sql<TemplateRow>`
     SELECT * FROM workout_templates
-    WHERE id = ${id} AND trainer_id = ${ctx.trainer!.id}
+    WHERE id = ${id} AND (trainer_id = ${o.trainerId} OR owner_client_id = ${o.clientId})
   `
   const exercises = await loadExercises(ctx.db, id)
   await syncTemplateDependents(ctx.db, id)
@@ -1582,11 +1628,12 @@ export async function handleUpdateTemplate(ctx: AppContext, id: string, req: Req
 }
 
 export async function handleDeleteTemplate(ctx: AppContext, id: string) {
-  const denied = requireTrainer(ctx)
+  const denied = requireTemplateOwner(ctx)
   if (denied) return denied
+  const o = templateOwner(ctx)
   await ctx.db.sql`
     DELETE FROM workout_templates
-    WHERE id = ${id} AND trainer_id = ${ctx.trainer!.id}
+    WHERE id = ${id} AND (trainer_id = ${o.trainerId} OR owner_client_id = ${o.clientId})
   `
   return json({ ok: true })
 }
@@ -1599,27 +1646,28 @@ function nextWorkoutCopyName(sourceName: string, existingNames: string[]) {
 }
 
 export async function handleCopyTemplate(ctx: AppContext, id: string) {
-  const denied = requireTrainer(ctx)
+  const denied = requireTemplateOwner(ctx)
   if (denied) return denied
+  const o = templateOwner(ctx)
   const source = await ctx.db.sql<TemplateRow>`
     SELECT * FROM workout_templates
-    WHERE id = ${id} AND trainer_id = ${ctx.trainer!.id}
+    WHERE id = ${id} AND (trainer_id = ${o.trainerId} OR owner_client_id = ${o.clientId})
   `
   if (!source[0]) return error('Template not found', 404)
 
   const existing = await ctx.db.sql<{ name: string }>`
     SELECT name FROM workout_templates
-    WHERE trainer_id = ${ctx.trainer!.id}
+    WHERE trainer_id = ${o.trainerId} OR owner_client_id = ${o.clientId}
   `
   const name = nextWorkoutCopyName(
     source[0].name.trim() || 'Untitled workout',
     existing.map((row) => row.name),
   )
   const [row] = await ctx.db.sql<TemplateRow>`
-    INSERT INTO workout_templates (trainer_id, name, notes, warmup)
-    SELECT ${ctx.trainer!.id}, ${name}, notes, warmup
+    INSERT INTO workout_templates (trainer_id, owner_client_id, name, notes, warmup)
+    SELECT ${o.trainerId}, ${o.clientId}, ${name}, notes, warmup
     FROM workout_templates
-    WHERE id = ${id} AND trainer_id = ${ctx.trainer!.id}
+    WHERE id = ${id} AND (trainer_id = ${o.trainerId} OR owner_client_id = ${o.clientId})
     RETURNING *
   `
   await ctx.db.sql`
@@ -2229,11 +2277,12 @@ export async function handleUpsertExercise(
   req: Request,
   exerciseId?: string,
 ) {
-  const denied = requireTrainer(ctx)
+  const denied = requireTemplateOwner(ctx)
   if (denied) return denied
+  const o = templateOwner(ctx)
   const owned = await ctx.db.sql<{ id: string }>`
     SELECT id FROM workout_templates
-    WHERE id = ${templateId} AND trainer_id = ${ctx.trainer!.id}
+    WHERE id = ${templateId} AND (trainer_id = ${o.trainerId} OR owner_client_id = ${o.clientId})
   `
   if (!owned[0]) return error('Template not found', 404)
 
@@ -2245,7 +2294,7 @@ export async function handleUpsertExercise(
     const allowed = await ctx.db.sql<{ id: string }>`
       SELECT id FROM movements
       WHERE id = ${body.movementId}
-        AND (trainer_id IS NULL OR trainer_id = ${ctx.trainer!.id})
+        AND (trainer_id IS NULL OR trainer_id = ${catalogTrainerId(ctx)})
     `
     if (!allowed[0]) return error('Movement not found', 404)
   }
@@ -2366,11 +2415,12 @@ export async function handleReorderExercises(
   templateId: string,
   req: Request,
 ) {
-  const denied = requireTrainer(ctx)
+  const denied = requireTemplateOwner(ctx)
   if (denied) return denied
+  const o = templateOwner(ctx)
   const owned = await ctx.db.sql<{ id: string }>`
     SELECT id FROM workout_templates
-    WHERE id = ${templateId} AND trainer_id = ${ctx.trainer!.id}
+    WHERE id = ${templateId} AND (trainer_id = ${o.trainerId} OR owner_client_id = ${o.clientId})
   `
   if (!owned[0]) return error('Template not found', 404)
 
@@ -2486,8 +2536,9 @@ export async function handleDeleteExercise(
   templateId: string,
   exerciseId: string,
 ) {
-  const denied = requireTrainer(ctx)
+  const denied = requireTemplateOwner(ctx)
   if (denied) return denied
+  const o = templateOwner(ctx)
   const existing = await ctx.db.sql<ExerciseRow>`
     SELECT e.*, m.name AS movement_name
     FROM template_exercises e
@@ -2495,7 +2546,8 @@ export async function handleDeleteExercise(
     WHERE e.id = ${exerciseId}
       AND e.template_id = ${templateId}
       AND e.template_id IN (
-        SELECT id FROM workout_templates WHERE trainer_id = ${ctx.trainer!.id}
+        SELECT id FROM workout_templates
+        WHERE trainer_id = ${o.trainerId} OR owner_client_id = ${o.clientId}
       )
   `
   await ctx.db.sql`
@@ -2503,7 +2555,8 @@ export async function handleDeleteExercise(
     WHERE id = ${exerciseId}
       AND template_id = ${templateId}
       AND template_id IN (
-        SELECT id FROM workout_templates WHERE trainer_id = ${ctx.trainer!.id}
+        SELECT id FROM workout_templates
+        WHERE trainer_id = ${o.trainerId} OR owner_client_id = ${o.clientId}
       )
   `
   if (existing[0]) {
@@ -2751,6 +2804,7 @@ type SessionRow = {
   program_instance_id: string | null
   program_session_id?: string | null
   matches_template?: boolean
+  client_authored: boolean
   name: string
   scheduled_date: unknown
   status: Session['status']
@@ -2771,6 +2825,7 @@ function mapSession(row: SessionRow, logs: SetLog[] = []): Session {
     programInstanceId: row.program_instance_id,
     programSessionId: row.program_session_id ?? null,
     matchesTemplate: row.matches_template ?? true,
+    clientAuthored: row.client_authored,
     name: row.name,
     scheduledDate: asDate(row.scheduled_date),
     status: row.status,
@@ -2860,6 +2915,7 @@ async function loadClientOneRms(
 }
 
 export async function handleAssignSession(ctx: AppContext, req: Request) {
+  if (ctx.user.role === 'client') return handleScheduleOwnWorkout(ctx, req)
   const denied = requireTrainer(ctx)
   if (denied) return denied
   const body = (await req.json()) as {
@@ -2904,6 +2960,55 @@ export async function handleAssignSession(ctx: AppContext, req: Request) {
       ...row!,
       client_name: clients[0].name,
       is_trainer_workout: clients[0].is_self,
+    }),
+    201,
+  )
+}
+
+/**
+ * A client schedules a workout they authored. The session is filed under the client's
+ * current trainer so the trainer can see it and the client's results.
+ */
+async function handleScheduleOwnWorkout(ctx: AppContext, req: Request) {
+  const denied = requireClient(ctx)
+  if (denied) return denied
+  const client = ctx.client!
+  const body = (await req.json()) as { templateId?: string; date?: string }
+  if (!body.templateId || !body.date) {
+    return error('templateId and date are required')
+  }
+  if (!client.trainer_id) {
+    return error('Connect a trainer before adding workouts to your schedule', 409)
+  }
+  const templates = await ctx.db.sql<TemplateRow>`
+    SELECT * FROM workout_templates
+    WHERE id = ${body.templateId} AND owner_client_id = ${client.id}
+  `
+  if (!templates[0]) return error('Template not found', 404)
+  const prescription = await buildPrescription(ctx.db, body.templateId)
+  const assigned = assignedEvent(templates[0].name)
+  const [row] = await ctx.db.sql<SessionRow>`
+    INSERT INTO sessions (
+      client_id, trainer_id, template_id, name, scheduled_date, prescription,
+      version_history, client_authored
+    ) VALUES (
+      ${client.id},
+      ${client.trainer_id},
+      ${body.templateId},
+      ${templates[0].name},
+      ${body.date},
+      CAST(${JSON.stringify(prescription)} AS jsonb),
+      CAST(${JSON.stringify([assigned])} AS jsonb),
+      TRUE
+    )
+    RETURNING *
+  `
+  await appendHistory(ctx.db, 'workout_templates', body.templateId, [assigned])
+  return json(
+    mapSession({
+      ...row!,
+      client_name: ctx.user.name,
+      is_trainer_workout: client.is_self,
     }),
     201,
   )
@@ -3075,6 +3180,9 @@ export async function handleUpdateSession(ctx: AppContext, id: string, req: Requ
     WHERE s.id = ${id} AND s.trainer_id = ${ctx.trainer!.id}
   `
   if (!current[0]) return error('Session not found', 404)
+  if (current[0].client_authored) {
+    return error('The client created this workout, so only they can edit it', 403)
+  }
   const previous = mapSession(current[0])
   const nextPrescription = body.prescription as Prescription
   const history = editEvents([
@@ -3129,6 +3237,9 @@ export async function handleLogSession(ctx: AppContext, id: string, req: Request
   `
   if (!rows[0] || !(await canViewSession(ctx, rows[0]))) {
     return error('Session not found', 404)
+  }
+  if (rows[0].client_authored && rows[0].client_id !== ctx.client?.id) {
+    return error('Only the client logs results for a workout they created', 403)
   }
   const body = (await req.json()) as {
     logs?: SetLog[]

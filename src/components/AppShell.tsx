@@ -114,6 +114,9 @@ export function AppShell() {
           { to: '/movements', label: 'Movements', icon: <MovementsIcon /> },
         ]
       : []),
+    ...(role === 'client'
+      ? [{ to: '/my-workouts', label: 'My workouts', icon: <WorkoutsIcon /> }]
+      : []),
     { to: '/profile', label: 'Profile', icon: <ProfileIcon /> },
   ]
 

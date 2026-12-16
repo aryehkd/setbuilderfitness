@@ -203,7 +203,10 @@ export type VersionHistoryEvent =
 
 export type WorkoutTemplate = {
   id: string
-  trainerId: string
+  /** Set for trainer-owned workouts; null when the client authored it. */
+  trainerId: string | null
+  /** Set for client-authored workouts; null when the trainer owns it. */
+  ownerClientId: string | null
   name: string
   notes: string | null
   warmup: string
@@ -271,6 +274,8 @@ export type Session = {
   programInstanceId: string | null
   programSessionId?: string | null
   matchesTemplate: boolean
+  /** True when the client created the workout and scheduled it for themself. */
+  clientAuthored: boolean
   name: string
   scheduledDate: string
   status: SessionStatus

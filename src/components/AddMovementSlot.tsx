@@ -20,7 +20,8 @@ export function AddMovementSlot({
   onOpen: () => void
   onCancel: () => void
   onSelect: (movement: Movement) => void | Promise<void>
-  onCreate: (
+  /** Omit when the viewer cannot add movements to the catalog. */
+  onCreate?: (
     name: string,
     category: ExerciseCategory,
     equipment: Equipment,
@@ -61,7 +62,7 @@ export function AddMovementSlot({
   }, [movements, query])
 
   const exact = movements.some((m) => m.name.toLowerCase() === query.trim().toLowerCase())
-  const canCreate = Boolean(query.trim()) && !exact
+  const canCreate = Boolean(onCreate) && Boolean(query.trim()) && !exact
 
   useEffect(() => {
     if (!open) {
@@ -110,10 +111,11 @@ export function AddMovementSlot({
   }
 
   const submitCreate = () => {
-    if (!draftName) return
+    const create = onCreate
+    if (!create || !draftName) return
     if (!draftCategory || !draftEquipment) return
     return runPending('create', () =>
-      onCreate(draftName, draftCategory as ExerciseCategory, draftEquipment as Equipment),
+      create(draftName, draftCategory as ExerciseCategory, draftEquipment as Equipment),
     )
   }
 

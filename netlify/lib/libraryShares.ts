@@ -34,6 +34,7 @@ type ShareRow = {
 type TemplateRow = {
   id: string
   trainer_id: string
+  owner_client_id: string | null
   name: string
   notes: string | null
   warmup: unknown
@@ -164,6 +165,7 @@ function mapTemplate(row: TemplateRow, exercises?: TemplateExercise[]): WorkoutT
   return {
     id: row.id,
     trainerId: row.trainer_id,
+    ownerClientId: row.owner_client_id,
     name: row.name,
     notes: row.notes,
     warmup: warmupToText(row.warmup),

@@ -231,12 +231,16 @@ export function SessionDetailPage() {
     )
     setCompleteStatus(data.status === 'completed' ? 'saved' : 'idle')
     if (me?.user.role !== 'client') {
+      // Client-authored workouts are read-only for the trainer: start on results, never on log.
+      const hasResults = data.status === 'completed' || (data.clientAuthored && data.logs.length > 0)
       setTrainerMode(
-        data.status === 'completed'
+        hasResults
           ? 'results'
-          : data.isTrainerWorkout || data.logs.length > 0
-            ? 'log'
-            : 'cards',
+          : data.clientAuthored
+            ? 'cards'
+            : data.isTrainerWorkout || data.logs.length > 0
+              ? 'log'
+              : 'cards',
       )
     }
   }
@@ -437,9 +441,26 @@ export function SessionDetailPage() {
 
   if (!session) return <p className="p-6 text-muted">Loading session…</p>
 
+  // Trainers never edit or log a workout the client created for themself.
   const assignmentEditable =
-    !isClient && session.status === 'assigned' && session.logs.length === 0
+    !isClient && !session.clientAuthored && session.status === 'assigned' && session.logs.length === 0
   const canLog = isClient || trainerMode === 'log'
+  const showResults =
+    session.status === 'completed' || (session.clientAuthored && session.logs.length > 0)
+  const clientOwnedTemplateId = isClient && session.clientAuthored ? session.templateId : null
+  const trainerModeOptions: { value: TrainerMode; label: string }[] = [
+    ...(showResults ? [{ value: 'results', label: 'Results' } as const] : []),
+    { value: 'cards', label: 'Card' },
+    { value: 'table', label: 'Table' },
+    ...(session.clientAuthored
+      ? []
+      : [
+          {
+            value: 'log',
+            label: session.status === 'completed' ? 'Edit logged results' : 'Log results',
+          } as const,
+        ]),
+  ]
   const shownName = editing && draft ? draft.name : session.name
   const shownPrescription =
     editing && draft ? draft.prescription : session.prescription
@@ -458,6 +479,9 @@ export function SessionDetailPage() {
           </h1>
           <div className="mt-1 flex flex-wrap items-center gap-2">
             <p className="text-xs uppercase text-muted">{session.status}</p>
+            {!isClient && session.clientAuthored ? (
+              <p className="text-xs uppercase text-lime">Created by client</p>
+            ) : null}
             {!isClient && (session.templateId || session.programInstanceId) ? (
               <SyncStatusBadge matchesTemplate={session.matchesTemplate} />
             ) : null}
@@ -501,6 +525,11 @@ export function SessionDetailPage() {
               </Button>
             </>
           ) : null}
+          {clientOwnedTemplateId && !editing ? (
+            <Button type="button" onClick={() => navigate(`/my-workouts/${clientOwnedTemplateId}`)}>
+              Edit workout
+            </Button>
+          ) : null}
           {isOwnWorkout && !editing ? (
             <ConfirmButton
               disabled={deleting}
@@ -532,20 +561,7 @@ export function SessionDetailPage() {
       {!isClient ? (
         <ModeToggle
           value={trainerMode}
-          options={
-            session.status === 'completed'
-              ? [
-                  { value: 'results', label: 'Results' },
-                  { value: 'cards', label: 'Card' },
-                  { value: 'table', label: 'Table' },
-                  { value: 'log', label: 'Edit logged results' },
-                ]
-              : [
-                  { value: 'cards', label: 'Card' },
-                  { value: 'table', label: 'Table' },
-                  { value: 'log', label: 'Log results' },
-                ]
-          }
+          options={trainerModeOptions}
           onChange={(mode) => {
             if (editing && mode === 'log') cancelEditing()
             setTrainerMode(mode)
@@ -553,7 +569,7 @@ export function SessionDetailPage() {
         />
       ) : null}
 
-      {!isClient && trainerMode === 'results' && session.status === 'completed' ? (
+      {!isClient && trainerMode === 'results' && showResults ? (
         <CompletedWorkoutResults key={session.id} session={session} />
       ) : null}
 
@@ -563,9 +579,11 @@ export function SessionDetailPage() {
       !assignmentEditable ? (
         <Card>
           <p className="text-sm text-muted">
-            {isOwnWorkout
-              ? 'This workout is locked because logging has started or it is no longer scheduled.'
-              : 'This assigned workout is locked because logging has started or the session is no longer assigned.'}
+            {session.clientAuthored
+              ? `${session.clientName || 'The client'} created this workout. Only they can edit it or log results.`
+              : isOwnWorkout
+                ? 'This workout is locked because logging has started or it is no longer scheduled.'
+                : 'This assigned workout is locked because logging has started or the session is no longer assigned.'}
           </p>
         </Card>
       ) : null}
